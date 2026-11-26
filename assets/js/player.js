@@ -7,6 +7,34 @@
 
 const REPORT_EVERY_MS = 10_000
 
+// Back up to the player when a new title is loaded into it. Most of the way
+// is a jump; only the last stretch glides, briefly, so a long list never
+// streams past. With reduced motion it's all a jump.
+const GLIDE_PX = 240
+const GLIDE_MS = 180
+
+const easeOut = (t) => 1 - (1 - t) ** 3
+
+function backToTop() {
+  const from = window.scrollY
+  if (from <= 0) return
+
+  const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  const glide = reduced ? 0 : Math.min(from, GLIDE_PX)
+  window.scrollTo(0, glide)
+  if (glide === 0) return
+
+  // Timed from the first frame: its timestamp can be earlier than now.
+  let begin = null
+  const step = (now) => {
+    begin ??= now
+    const t = Math.min((now - begin) / GLIDE_MS, 1)
+    window.scrollTo(0, glide * (1 - easeOut(t)))
+    if (t < 1) requestAnimationFrame(step)
+  }
+  requestAnimationFrame(step)
+}
+
 export const Player = {
   mounted() {
     this.video = this.el
@@ -31,6 +59,7 @@ export const Player = {
     this.handleEvent("player:load", ({src, start, item, autoplay}) => {
       this.report(false)
       this.load(src, start, item, autoplay)
+      backToTop()
     })
 
     const {src, start, item, autoplay} = this.el.dataset
