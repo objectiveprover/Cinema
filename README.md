@@ -1,98 +1,139 @@
 # Cinema
 
-A small media server for movies and TV shows. Written in Go with SQLite, it pulls metadata from TMDB and has a React UI. Video files are served as-is with HTTP range support, except MKVs, which are streamed as HLS and transcoded on the fly with ffmpeg.
+A media server for movies and TV shows, written in Elixir with Phoenix LiveView and SQLite. Files dropped into a library's inbox are matched on TMDB, catalogued, and moved into a standard layout that other players can read. Playback is HLS for Safari, transcoded on the fly when needed.
 
-## Setup
+It has no users or logins. It listens on `127.0.0.1` only and is meant to be reached on the LAN through Caddy (CaddyMan).
+
+## Requirements on the host
+
+- Erlang/OTP and Elixir (versions in `mise.toml`), to build
+- `ffmpeg` and `ffprobe`
+- `inotify-tools`, so new files in the inboxes are noticed immediately (without it, they're picked up by the periodic rescan)
+- VAAPI drivers (`intel-media-driver` or `mesa-va-drivers`) and access to `/dev/dri`, for hardware transcoding
+
+## Install
 
 ```sh
-make build     # npm install + vite build, then go build (frontend embedded)
-./cinema       # open http://localhost:8080
-make test      # go test ./...
+make install
 ```
 
-Then open **Settings** (the gear icon), add your [TMDB](https://www.themoviedb.org/settings/api) API Read Access Token under *Metadata*, and your movie and TV folders under *Library*. Adding a folder scans it.
+This builds a release and installs it to `~/.local/lib/cinema/<build>/`, with the `cinema` launcher in `~/.local/bin`. It also does these:
 
-### Settings
+- **Config:** installs `~/.config/cinema/config.json` from `config.template.json`. If one already exists, it asks whether to update it (the default), keep it, or replace it (after a backup, keeping the port).
+- **Secrets:** asks where to put the env file (default `~/.secrets/cinema.env`) and creates it from `.env.example`, or offers to add the variables an existing file is missing. Fill in `TMDB_TOKEN`, and the OpenSubtitles variables if you want subtitle search.
 
-Everything except the server's own port and storage can be changed in the Settings page. Those values are saved in the database and take precedence over `.env`, which only provides defaults:
+Then add the service in ServiceMan (`cinema serviceman-info` fills in the form, including the env file) and a site in CaddyMan. No systemd unit is created here. ServiceMan restarts the service whenever `make install` replaces the launcher.
 
-| Variable | Default | In Settings |
-|---|---|---|
-| `TMDB_TOKEN` | | Metadata (applies right away) |
-| `TMDB_LANGUAGE` | `en-US` | Metadata (applies to titles fetched from then on) |
-| `MOVIES_DIR`, `TV_DIR` | | Library: added as library folders the first time the server starts, then managed there |
-| `SUBTITLE_LANGUAGES` | | Playback: preferred subtitle languages in order, e.g. `eng` or `en,fr` (empty: the file's default track) |
-| `FFMPEG_PATH` | `ffmpeg` (looked up on `PATH`) | Playback (applies after a restart) |
-| `FFPROBE_PATH` | `ffprobe` (looked up on `PATH`) | Playback (applies after a restart) |
-| `PORT` | `8080` | read-only |
-| `DB_PATH` | `./data/cinema.db` | read-only |
-| `CACHE_DIR` | `./data/cache` (downloaded images) | read-only |
+`make uninstall` removes the launcher and the releases. The config and the env file are kept.
 
-Paths can be absolute, start with `~/` (your home directory), or be relative to the directory you start the server from. The `.env` file is also read from that directory.
+## Config
 
-The server has no login: anyone who can reach it can change its settings, and browse the server's folder names when adding a library folder. Keep it on a trusted network.
+`~/.config/cinema/config.json` holds only what the server needs to start:
 
-For development, run `make dev-server` and `make dev-web` in two terminals, then open http://localhost:5173.
+| Setting | Meaning |
+|---|---|
+| `version` | Config format version (`cinema config version` says whether it's current) |
+| `media_dir` | The Media root, on a local disk (default `~/Media`) |
+| `port` | `0` until the first start, which picks a free port from 20000 up and saves it here. After that the server always uses it, and stops with an error if it's taken |
 
-## Library layout (Plex-style)
+Everything else is set on the Config page.
 
-There can be any number of movie and TV folders. They can't be inside one another.
-
-```
-movies folder/
-  The Matrix (1999)/The Matrix (1999).mkv
-  Heat (1995) {tmdb-949}/Heat (1995).mp4      # optional {tmdb-ID} forces the match
-  Alien (1979).mkv                            # loose files work too
-tv folder/
-  Breaking Bad (2008)/Season 01/Breaking Bad (2008) - s01e01 - Pilot.mkv
+```sh
+cinema config version    # the file's version and the current one
+cinema config update     # add missing settings; never changes existing ones
+cinema config path       # where the file is
+cinema config template   # the default config
 ```
 
-- Titles are matched by name and year. A `{tmdb-ID}` tag in the folder or file name overrides the search.
-- Files that can't be matched (no TMDB result, or no such episode) are ignored and listed in the scan status (`GET /api/scan`).
-- Plex extras folders (`Extras`, `Featurettes`, …), `-trailer` style suffixes and samples are skipped.
+## Media directory
 
-## Scanning
+```
+Media/
+  cinema.db                 the library: titles, files, progress, settings
+  Movies/  TV Shows/        organized libraries (only Cinema writes here)
+  Inbox/Movies/  Inbox/TV Shows/  Inbox/.trash/
+  metadata/metadata.db      every API response, read before any API is called
+  metadata/images/          every image, downloaded once
+  metadata/subtitles/       subtitles converted to WebVTT
+  metadata/opensubtitles/   subtitles downloaded from OpenSubtitles
+```
 
-Scans run when a library folder is added, and on demand: *Scan for changes* in Settings → Library, or `curl -X POST localhost:8080/api/scan`.
+The whole directory can move to another machine: paths in the databases are relative to it.
 
-- Unchanged files (same path, size and mtime) aren't re-fetched.
-- *Refresh all metadata* (`POST /api/scan?refresh=1`) re-fetches metadata for every title, e.g. after changing the metadata language.
-- Files removed from disk are dropped from the library. Their metadata is kept.
-- A folder that can't be read during a scan (e.g. an unmounted drive) keeps its files in the library.
-- Removing a library folder removes its files from the library right away. Nothing is deleted from disk.
+## Importing
 
-## Data
+Drop a release (a video, or a folder with videos, subtitles and extras) into a library's inbox, `Media/Inbox/<Library>/`. Cinema notices it right away (with inotify) or at the next rescan. Once the files have stopped changing for 30 seconds, it does the following:
 
-For each title, every TMDB `append_to_response` extra is fetched. For shows, that includes every season and every episode. The data is stored in normalized tables (see `internal/db/migrations/001_init.sql`), and the complete JSON response is also kept in each entity's `raw_json` column.
+1. It reads the title from the file and folder names. Episode codes (`S01E02`, `S01E02E03`, `1x02`) work, and so do season folders, `Specials`, anime-style absolute numbers (`Show - 137`) and messy, unevenly nested packs. A `{tmdb-N}` tag in a name picks the title without searching.
+2. It looks the title up on TMDB. Every response is stored in `metadata/metadata.db`, which is always read before TMDB is asked.
+3. It moves the files into the library:
+
+   ```
+   Movies/Heat (1995) {tmdb-949}/Heat (1995).mkv
+   Movies/Heat (1995) {tmdb-949}/Heat (1995).en.srt
+   Movies/Heat (1995) {tmdb-949}/Featurettes/Making Of.mkv
+   TV Shows/Dark (2017) {tmdb-70523}/Season 01/Dark (2017) - S01E02-E03 - Lies & Past and Present.mkv
+   ```
+
+   Extras go into the folders Plex and Jellyfin expect (`Featurettes`, `Behind The Scenes`, `Deleted Scenes`, `Trailers`, `Other`…). Samples go in `Other`. Everything else (`.nfo`, `.txt`, images) goes to `Inbox/.trash`. Each file's original name is kept in the database.
+
+Releases Cinema can't settle alone wait in the inbox. They're listed on **Config → Import**:
+
+- **Needs a match:** pick the title from the candidates or a search. For shows, you can also set the season and episode.
+- **Already in the library:** replace the old files (they go to the trash), keep both as versions, or discard the new release.
+- **Failed:** for example, no `TMDB_TOKEN`. Fix the cause and try again.
+
+Images (every poster, backdrop, logo, still and profile photo, at original size, plus the sizes the pages use) download in the background into `metadata/images/`.
+
+## Watching
+
+- **Home:** the shows to continue (at the episode in progress or the next one) on the left, and movies to watch on the right, starting with the one being watched. Below them come each library's newest titles, in the order set on Config → Libraries.
+- **Library pages:** every title, with search, genre, sorting and an unwatched filter. The filters are kept in the URL.
+- **A movie or show page:** the player first, then the title's information. A show opens on the episode to watch next and lists every episode TMDB knows, greyed out where there's no file.
+- **On every title:**
+  - mark it watched or unwatched (also a whole season or show);
+  - **Fix match** when it was matched to the wrong title: pick the right one, and the files are renamed and moved;
+  - refresh its information from TMDB;
+  - **Remove** it (the files go to `Inbox/.trash`).
+
+Progress is shared by everyone using Cinema. A title counts as watched once it plays to the end or into its last 5%.
 
 ## Playback
 
-The player asks `GET /api/playback/{fileId}` how to play a file and which subtitles it has.
+Everything plays in Safari as HLS, with Safari's own controls: AirPlay, picture in picture, and the audio and subtitle menus.
 
-- **Direct** (everything except MKV): the file is served untouched from `/api/stream/{fileId}` and played with the browser's native `<video>` controls, so the codecs must be supported by the browser. MP4/H.264 and WebM play everywhere; HEVC depends on the browser.
-- **HLS** (MKV, when ffmpeg and ffprobe are installed): the file is streamed as HLS from `/api/hls/{fileId}/{session}/index.m3u8`. Safari plays HLS natively; other browsers use [hls.js](https://github.com/video-dev/hls.js), which is only downloaded when an MKV is played. Native controls and seeking work everywhere.
+- **Copied when Safari can play it:**
+  - video: H.264 (8-bit) and HEVC (8/10-bit, including HDR10 and HLG);
+  - audio: AAC, AC-3 and E-AC-3.
 
-### How MKVs are transcoded
+  Everything else is converted on the fly to H.264 (at most 1080p, HDR tone-mapped to SDR) and AAC.
+- **Transcoding hardware:** VAAPI or Intel Quick Sync, else the CPU. *Automatic* tries them in that order; Config → Status shows which is in use.
+- **Audio and subtitles:** every audio track is offered. Text subtitles (SRT, ASS, WebVTT, both next to the file and inside it) are offered too. Subtitle tracks inside a file are converted after import and kept in `metadata/subtitles`. Blu-ray and DVD image subtitles can't be shown.
+- **Preferred languages** (Config → Settings) choose the audio track and the subtitles that are on at the start.
+- **Resuming and autoplay:** playback resumes where it was left. At the end of an episode, the next one starts after a short countdown (Settings: *Next episode after*; 0 turns it off).
 
-- H.264 (8-bit) video and AAC/MP3 audio are copied without re-encoding, so the common H.264 + AC3/DTS MKV costs almost no CPU. Other video (HEVC, 10-bit H.264, MPEG-4, …) is encoded to H.264 at up to 1080p, and other audio to stereo AAC. The default audio track is used; subtitles are dropped.
-- The playlist lists every segment (about 6 seconds each) up front, so the player knows the duration. Copied video can only be cut on its own keyframes, so each MKV gets a **keyframe index** at the end of every library scan (stored in the `media_index` table). The index is built by seeking to every 6s mark through the MKV's cue index, so it reads very little of the file. A file that isn't indexed yet is indexed when it's first played.
-- Each playback is a session with its own ffmpeg process, which writes segments under `CACHE_DIR/hls`. Seeking far ahead or back restarts ffmpeg at that segment. ffmpeg is paused once it's 4 segments ahead of the player, segments the player is done with are deleted, and sessions idle for 90 seconds are stopped. At most 8 sessions run at once.
+**Find subtitles** on a movie or episode searches OpenSubtitles.com for the languages you ask for. This needs `OPENSUBTITLES_API_KEY`, plus `OPENSUBTITLES_USERNAME` and `OPENSUBTITLES_PASSWORD` to download.
+- **Ranking:** subtitles made for that exact file (by the OpenSubtitles hash) come first, then those whose release name is closest to the name the file was imported with, then the most downloaded.
+- **Saving:** a downloaded subtitle is saved next to the video, like `Heat (1995).es.srt`.
+- **Caching:** searches and downloads are kept, so asking again costs nothing. *Search again* looks for new uploads.
 
-### Watch progress
+Each playback runs ffmpeg for the video and for the audio track being heard. ffmpeg works a few segments ahead of the player and waits there. A seek outside what's ready starts it again at the new position. Working files go in `~/.cache/cinema/hls` and are removed when playback stops.
 
-The player saves how far each movie and episode was watched (every 10 seconds while playing, on pause, and when leaving). Reopening an unfinished title resumes where it was left, with a *Start over* button. A title counts as watched once it plays to the end or into its last 2 minutes or 5%.
+## Housekeeping
 
-The home page uses this for **Continue watching**: the most recently watched show's unfinished episode, or the next episode in the library not watched yet (moving on to the next most recent show once one is done). Next to it, **Movies to watch** lists movies not watched yet, the ones already started first, then a selection that changes daily.
+- **Trash:** nothing is ever deleted directly. Removed titles, replaced files and leftovers from imports go to `Inbox/.trash`.
+  - **Config → Trash** lists them. *Move back to the inbox* imports one again (a removed title comes back with its `{tmdb-N}` tag). *Delete* removes one for good.
+  - Entries older than *Empty the trash after* (default 30 days) are deleted every hour.
+- **Missing files:** every hour, and at each rescan of the inboxes, Cinema checks that each file is still on disk. A title whose files are gone (deleted by hand, or on a drive that isn't mounted) disappears from the pages until they're back. Files put into the library folders by hand are never imported; use the inboxes.
 
-### Subtitles
+## Development
 
-Text subtitles appear in the browser's captions menu, for every file type:
+```sh
+mix setup
+CINEMA_CONFIG=/path/to/dev-config.json iex -S mix phx.server
+mix test
+```
 
-- **Built-in tracks** in SRT, ASS/SSA, WebVTT or MP4 text format. They're listed from the index built during the scan. At the end of each scan, the text tracks of every file that has some are extracted to WebVTT and cached under `CACHE_DIR/subtitles`, so they're ready at playback. Extracting means reading the whole file once, so the first scan of a large library spends a long time in this phase (the scan status shows its progress). The library can be browsed and played meanwhile. Later scans only extract new or changed files, and drop the cache of files no longer in the library. A file played before its turn comes is extracted then.
-- **Side files** next to the video (`.srt`, `.vtt`, `.ass`, `.ssa`), named Plex style after the video: `Movie (2020).srt`, `Movie (2020).en.srt`, `Movie (2020).eng.forced.srt`, `Movie (2020).en.sdh.srt`, `Movie (2020).en.default.srt`. They're found when a video is played, so newly added ones need no rescan. Files that aren't UTF-8 are read as Windows-1252.
-- **Not supported:** image subtitles (PGS from Blu-rays, VobSub from DVDs) can't be converted to text, so they're left out.
-- **Which track is shown at start:** with `SUBTITLE_LANGUAGES` set, the first preferred language that has a track. Within a language, a full track is preferred over an SDH one, and a forced track is used only if it's all there is. Side files come before built-in tracks, so a downloaded subtitle wins over the built-in one. With no preferred language available, nothing is shown. Without the setting, the track flagged default in the file is shown.
+`mix test` makes small sample videos with ffmpeg (in `tmp/test`) and runs imports and playback against them, with stand-ins for TMDB and OpenSubtitles.
 
-If ffmpeg isn't found, a warning is logged at startup and MKVs are served as-is, without subtitles.
-
-Known limits: HDR video is converted to H.264 without tone mapping, so colours look washed out. Throttling relies on pausing ffmpeg with `SIGSTOP`, so on Windows ffmpeg runs ahead to the end of the file.
+`CINEMA_CONFIG` points the server at a config other than `~/.config/cinema/config.json`, so development can use its own Media root. With `CINEMA_FAKE_TMDB=1`, TMDB requests are answered by a small fixed catalogue (`dev/fake_tmdb.ex`: Heat, Alien, The Matrix, Amélie, Dark, Attack on Titan…), so imports can be tried without a token.

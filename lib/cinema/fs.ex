@@ -1,0 +1,79 @@
+defmodule Cinema.FS do
+  @moduledoc """
+  Moving files without ever overwriting one.
+
+  A move makes a hard link at the destination, which fails if anything is
+  already there, then removes the source: the check and the move are one
+  step. Where links aren't possible (another filesystem, or one without hard
+  links) the file is copied to a temporary name, checked by size, renamed
+  into place and the source removed.
+  """
+
+  @doc "Moves `from` to `to`, creating `to`'s folder. Never replaces a file."
+  def move(from, to) do
+    with :ok <- File.mkdir_p(Path.dirname(to)) do
+      case File.ln(from, to) do
+        :ok -> File.rm(from)
+        {:error, :eexist} -> {:error, {:exists, to}}
+        {:error, reason} when reason in [:exdev, :eperm, :enotsup, :emlink] -> copy_move(from, to)
+        {:error, reason} -> {:error, reason}
+      end
+    end
+  end
+
+  defp copy_move(from, to) do
+    tmp = Path.join(Path.dirname(to), ".#{Path.basename(to)}.part")
+
+    with false <- File.exists?(to),
+         {:ok, _} <- File.copy(from, tmp),
+         true <- File.stat!(tmp).size == File.stat!(from).size || {:error, :short_copy},
+         false <- File.exists?(to),
+         :ok <- File.rename(tmp, to) do
+      File.rm(from)
+    else
+      true ->
+        File.rm(tmp)
+        {:error, {:exists, to}}
+
+      error ->
+        File.rm(tmp)
+        error
+    end
+  end
+
+  @doc """
+  Moves `path` into the trash, keeping its place under `root`:
+  `<trash>/<timestamp> <label>/<path relative to root>`.
+  """
+  def trash(path, root, label) do
+    stamp = Calendar.strftime(DateTime.utc_now(), "%Y-%m-%d %H%M%S")
+
+    dest =
+      Path.join([Cinema.Paths.trash_dir(), "#{stamp} #{label}", Path.relative_to(path, root)])
+
+    if File.dir?(path), do: move_dir(path, dest), else: move(path, dest)
+  end
+
+  @doc "Moves a file or a folder, never replacing anything."
+  def move_any(from, to), do: if(File.dir?(from), do: move_dir(from, to), else: move(from, to))
+
+  defp move_dir(from, to) do
+    cond do
+      File.exists?(to) -> {:error, {:exists, to}}
+      true -> with :ok <- File.mkdir_p(Path.dirname(to)), do: File.rename(from, to)
+    end
+  end
+
+  @doc """
+  Removes `dir` and then each parent while they're empty, stopping at
+  `stop` (which is never removed).
+  """
+  def remove_empty_dirs(dir, stop) do
+    dir = Path.expand(dir)
+    stop = Path.expand(stop)
+
+    if dir != stop and String.starts_with?(dir, stop <> "/") and File.rmdir(dir) == :ok,
+      do: remove_empty_dirs(Path.dirname(dir), stop),
+      else: :ok
+  end
+end

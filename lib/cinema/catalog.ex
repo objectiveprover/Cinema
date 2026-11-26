@@ -1,0 +1,210 @@
+defmodule Cinema.Catalog do
+  @moduledoc """
+  What the pages show. A title appears only when it has a file that's
+  present; a show's episode list has every episode TMDB lists, with the
+  file (if any) of each.
+  """
+  import Ecto.Query
+  alias Cinema.{Match, Progress, Repo}
+  alias Cinema.Catalog.{Episode, MediaFile, Movie, Season, Show}
+  alias Cinema.Libraries.Library
+
+  defp movie_ids_with_files,
+    do: from(f in MediaFile, where: f.role == "movie" and not f.missing, select: f.movie_id)
+
+  defp show_ids_with_files,
+    do: from(f in MediaFile, where: f.role == "episode" and not f.missing, select: f.show_id)
+
+  defp base(%Library{kind: "movies", id: id}),
+    do:
+      from(m in Movie,
+        as: :title,
+        where: m.library_id == ^id and m.id in subquery(movie_ids_with_files())
+      )
+
+  defp base(%Library{kind: "shows", id: id}),
+    do:
+      from(s in Show,
+        as: :title,
+        where: s.library_id == ^id and s.id in subquery(show_ids_with_files())
+      )
+
+  @doc "The most recently added titles (for shows: with the newest episodes)."
+  def latest(%Library{kind: "movies"} = library, limit),
+    do:
+      library
+      |> base()
+      |> order_by([m], desc: m.added_at, desc: m.id)
+      |> limit(^limit)
+      |> Repo.all()
+
+  def latest(%Library{kind: "shows"} = library, limit),
+    do:
+      library
+      |> base()
+      |> order_by([s], desc: s.last_added_at, desc: s.id)
+      |> limit(^limit)
+      |> Repo.all()
+
+  def count(library), do: library |> base() |> Repo.aggregate(:count)
+
+  @doc """
+  The titles of a library, filtered and sorted. Options (all optional):
+  `sort` ("title", "year", "added"), `genre`, `q` (search), `unwatched`.
+  """
+  def browse(%Library{} = library, opts \\ %{}) do
+    library
+    |> base()
+    |> filter_genre(opts["genre"])
+    |> filter_search(library, opts["q"])
+    |> filter_unwatched(library, opts["unwatched"] in ["1", "true", true])
+    |> sort(library, opts["sort"])
+    |> Repo.all()
+  end
+
+  defp filter_genre(query, genre) when genre in [nil, ""], do: query
+
+  defp filter_genre(query, genre),
+    do:
+      where(
+        query,
+        [title: t],
+        fragment("EXISTS (SELECT 1 FROM json_each(?) WHERE value = ?)", t.genres, ^genre)
+      )
+
+  defp filter_search(query, _library, q) when q in [nil, ""], do: query
+
+  defp filter_search(query, library, q) do
+    pattern = "%" <> (q |> Match.normalize() |> String.replace(~r/[%_]/, "")) <> "%"
+    raw = "%" <> String.replace(q, ~r/[%_]/, "") <> "%"
+
+    case library.kind do
+      "movies" ->
+        where(query, [title: t], like(t.sort_title, ^pattern) or like(t.original_title, ^raw))
+
+      "shows" ->
+        where(query, [title: t], like(t.sort_name, ^pattern) or like(t.original_name, ^raw))
+    end
+  end
+
+  defp filter_unwatched(query, _library, false), do: query
+
+  defp filter_unwatched(query, %Library{kind: "movies"}, true) do
+    finished =
+      from(p in Progress.Row, where: p.item_type == "movie" and p.finished, select: p.item_id)
+
+    where(query, [title: t], t.id not in subquery(finished))
+  end
+
+  # A show is unwatched while one of its episodes with a file isn't finished.
+  defp filter_unwatched(query, %Library{kind: "shows"}, true) do
+    open =
+      from e in Episode,
+        join: fe in "file_episodes",
+        on: fe.episode_id == e.id,
+        join: f in MediaFile,
+        on: f.id == fe.file_id and not f.missing,
+        left_join: p in Progress.Row,
+        on: p.item_type == "episode" and p.item_id == e.id,
+        where: is_nil(p.item_id) or not p.finished,
+        select: e.show_id
+
+    where(query, [title: t], t.id in subquery(open))
+  end
+
+  defp sort(query, %Library{kind: kind}, sort) do
+    name = if kind == "movies", do: :sort_title, else: :sort_name
+    added = if kind == "movies", do: :added_at, else: :last_added_at
+
+    case sort do
+      "year" -> order_by(query, [title: t], desc: t.year, asc: field(t, ^name))
+      "added" -> order_by(query, [title: t], desc: field(t, ^added), desc: t.id)
+      _ -> order_by(query, [title: t], asc: field(t, ^name))
+    end
+  end
+
+  @doc "The genres of a library's titles, alphabetically."
+  def genres(%Library{} = library) do
+    titles = base(library) |> select([title: t], t.genres) |> Repo.all()
+    titles |> List.flatten() |> Enum.uniq() |> Enum.sort()
+  end
+
+  # ---- One title --------------------------------------------------------------
+
+  def get_movie(id), do: Repo.get(Movie, id) |> Repo.preload(:library)
+  def get_show(id), do: Repo.get(Show, id) |> Repo.preload(:library)
+
+  @doc "A movie's files: its versions (best first) and its extras."
+  def movie_files(%Movie{id: id}) do
+    files =
+      Repo.all(
+        from f in MediaFile, where: f.movie_id == ^id and not f.missing, preload: :subtitles
+      )
+
+    {main, extras} = Enum.split_with(files, &(&1.role == "movie"))
+    %{versions: Enum.sort_by(main, &{-(&1.height || 0), &1.path}), extras: sort_extras(extras)}
+  end
+
+  @doc """
+  A show's seasons (regular ones first, specials last), each with all its
+  episodes and the file of each episode (or nil).
+  """
+  def seasons(%Show{id: show_id}) do
+    seasons = Repo.all(from s in Season, where: s.show_id == ^show_id, order_by: s.season_number)
+
+    episodes =
+      Repo.all(
+        from e in Episode,
+          where: e.show_id == ^show_id,
+          order_by: [e.season_number, e.episode_number]
+      )
+
+    files =
+      Repo.all(
+        from f in MediaFile,
+          join: fe in "file_episodes",
+          on: fe.file_id == f.id,
+          where: f.show_id == ^show_id and not f.missing,
+          select: {fe.episode_id, f},
+          order_by: [desc: f.height]
+      )
+      |> Enum.reduce(%{}, fn {episode_id, file}, acc -> Map.put_new(acc, episode_id, file) end)
+
+    loaded =
+      files
+      |> Map.values()
+      |> Enum.uniq_by(& &1.id)
+      |> Repo.preload(:episodes)
+      |> Map.new(&{&1.id, &1})
+
+    files = Map.new(files, fn {episode_id, file} -> {episode_id, loaded[file.id]} end)
+
+    by_season = Enum.group_by(episodes, & &1.season_number)
+
+    seasons
+    |> Enum.sort_by(&{&1.season_number == 0, &1.season_number})
+    |> Enum.map(fn season ->
+      %{
+        season: season,
+        episodes: Enum.map(Map.get(by_season, season.season_number, []), &{&1, files[&1.id]})
+      }
+    end)
+    |> Enum.reject(&(&1.episodes == []))
+  end
+
+  @doc "A show's extras, show-wide first, then by season."
+  def show_extras(%Show{id: id}) do
+    Repo.all(from f in MediaFile, where: f.show_id == ^id and f.role == "extra" and not f.missing)
+    |> Enum.sort_by(&{&1.season_number || -1, extra_order(&1.extra_kind), &1.title})
+  end
+
+  defp sort_extras(extras), do: Enum.sort_by(extras, &{extra_order(&1.extra_kind), &1.title})
+
+  @extra_order ~w(trailer featurette behind_the_scenes deleted interview scene short other sample)
+  defp extra_order(kind), do: Enum.find_index(@extra_order, &(&1 == kind)) || 99
+
+  def get_file(id), do: Repo.get(MediaFile, id) |> Repo.preload([:library, :subtitles, :episodes])
+
+  def episode(show_id, season, number),
+    do: Repo.get_by(Episode, show_id: show_id, season_number: season, episode_number: number)
+end

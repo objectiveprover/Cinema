@@ -1,0 +1,20 @@
+#!/bin/sh
+# Cinema launcher (build @BUILD@), written by `make install`.
+#
+#   cinema serve                  run the server (what systemd runs)
+#   cinema config version|update|path|template
+#   cinema serviceman-info        describe the service for ServiceMan (JSON)
+#   cinema caddyman-info          the same, for CaddyMan
+#
+# Everything except `serve` runs without starting the server.
+release="@RELEASE@"
+
+case "$1" in
+  serve)
+    shift
+    PHX_SERVER=true exec "$release/bin/cinema" start "$@"
+    ;;
+  *)
+    exec "$release/bin/cinema" eval 'Cinema.CLI.main()' "$@"
+    ;;
+esac

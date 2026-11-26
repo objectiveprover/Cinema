@@ -1,6 +1,17 @@
-.idea
-.env
-data/
+# Build output
+/_build/
+/deps/
 /cinema
-web/node_modules/
-web/dist/
+/priv/static/assets/
+/priv/static/cache_manifest.json
+erl_crash.dump
+*.ez
+
+# Local data (tests, development)
+/tmp/
+
+# Secrets
+.env
+
+# Browser automation output
+/.playwright-mcp/

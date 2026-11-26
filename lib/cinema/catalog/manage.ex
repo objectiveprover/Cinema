@@ -1,0 +1,279 @@
+defmodule Cinema.Catalog.Manage do
+  @moduledoc """
+  Changing what's in a library from its pages: removing files (they go to
+  the trash, never deleted), refreshing a title's metadata, and fixing a
+  wrong match, which catalogues the right title and renames the files.
+  """
+  import Ecto.Query
+  alias Cinema.{FS, Libraries, Naming, Repo}
+  alias Cinema.Catalog.{MediaFile, Movie, Show, Store}
+  alias Cinema.Import.{Kind, Movies, Shows}
+  alias Cinema.Progress
+
+  # ---- Remove ------------------------------------------------------------------
+
+  @doc "Moves one file (and its subtitles) to the trash and forgets it."
+  def remove_file(%MediaFile{} = file) do
+    file = Repo.preload(file, [:library, :subtitles])
+    dir = Libraries.dir(file.library)
+
+    for path <- [file.path | Enum.map(file.subtitles, & &1.path)] do
+      abs = Path.join(dir, path)
+      if File.exists?(abs), do: FS.trash(abs, dir, file.library.name)
+      FS.remove_empty_dirs(Path.dirname(abs), dir)
+    end
+
+    Repo.delete!(file)
+    changed()
+  end
+
+  @doc "Moves every file of a movie or show to the trash and forgets the title."
+  def remove_title(%{__struct__: type} = title) when type in [Movie, Show] do
+    title = Repo.preload(title, :library)
+    dir = Libraries.dir(title.library)
+    title_dir = Path.join(dir, title.dir_path)
+
+    if File.exists?(title_dir), do: FS.trash(title_dir, dir, title.library.name)
+    Repo.delete!(title)
+    changed()
+  end
+
+  # ---- Refresh -------------------------------------------------------------------
+
+  @doc "Asks TMDB again for a title's data (and its seasons and episodes)."
+  def refresh(%{__struct__: type} = title) when type in [Movie, Show] do
+    title = Repo.preload(title, :library)
+
+    with {:ok, updated} <-
+           Kind.for(title.library).catalogue(title.library, title.tmdb_id, force: true) do
+      changed()
+      {:ok, updated}
+    end
+  end
+
+  # ---- Fix match -------------------------------------------------------------------
+
+  @doc """
+  Makes a title's files belong to another TMDB title: catalogues it, moves
+  and renames the files, and keeps the progress.
+
+  * Movie: if the library already has the other movie, the files join it.
+  * Show: every episode file must have its season and episode numbers in
+    the new show, or nothing changes.
+  """
+  def fix_match(%Movie{tmdb_id: id} = movie, id), do: refresh(movie)
+
+  def fix_match(%Movie{} = movie, tmdb_id) do
+    movie = Repo.preload(movie, :library)
+
+    existed? =
+      Repo.exists?(
+        from m in Movie, where: m.library_id == ^movie.library_id and m.tmdb_id == ^tmdb_id
+      )
+
+    with {:ok, target} <- Movies.catalogue(movie.library, tmdb_id, force: true) do
+      files = Repo.all(from f in MediaFile, where: f.movie_id == ^movie.id, preload: :subtitles)
+      old_prefix = Naming.with_year(movie.title, movie.year)
+      new_prefix = Naming.with_year(target.title, target.year)
+
+      result =
+        Repo.transaction(fn ->
+          Enum.each(files, fn file ->
+            move_file(
+              movie.library,
+              file,
+              fn path ->
+                path
+                |> Path.relative_to(movie.dir_path)
+                |> rename_prefix(old_prefix, new_prefix)
+                |> then(&Path.join(target.dir_path, &1))
+              end,
+              movie_id: target.id
+            )
+          end)
+
+          unless existed?,
+            do: Repo.update!(Ecto.Changeset.change(target, added_at: movie.added_at))
+
+          move_progress("movie", movie.id, target.id)
+          Repo.delete!(movie)
+          target
+        end)
+
+      cleanup(movie.library, movie.dir_path)
+      changed()
+      result
+    end
+  end
+
+  def fix_match(%Show{tmdb_id: id} = show, id), do: refresh(show)
+
+  def fix_match(%Show{} = show, tmdb_id) do
+    show = Repo.preload(show, :library)
+
+    with {:ok, target} <- Shows.catalogue(show.library, tmdb_id, force: true),
+         files =
+           Repo.all(
+             from f in MediaFile, where: f.show_id == ^show.id, preload: [:subtitles, :episodes]
+           ),
+         {:ok, plan} <- plan_episodes(files, target) do
+      result =
+        Repo.transaction(fn ->
+          for {file, episodes} <- plan do
+            if file.role == "episode" do
+              season = hd(episodes).season_number
+              label = file_label(file)
+
+              dest =
+                Shows.destination(
+                  %{show: target, season: season, episodes: episodes},
+                  Path.extname(file.path),
+                  label: label
+                )
+
+              move_file(show.library, file, fn _ -> dest end, show_id: target.id)
+              Repo.delete_all(from fe in "file_episodes", where: fe.file_id == ^file.id)
+
+              Repo.insert_all(
+                "file_episodes",
+                Enum.map(episodes, &%{file_id: file.id, episode_id: &1.id})
+              )
+
+              for {old, new} <-
+                    Enum.zip(Enum.sort_by(file.episodes, & &1.episode_number), episodes),
+                  do: move_progress("episode", old.id, new.id)
+            else
+              move_file(
+                show.library,
+                file,
+                &Path.join(target.dir_path, Path.relative_to(&1, show.dir_path)),
+                show_id: target.id
+              )
+            end
+          end
+
+          Repo.delete!(show)
+          Store.touch_show(target)
+          target
+        end)
+
+      cleanup(show.library, show.dir_path)
+      changed()
+      result
+    end
+  end
+
+  defp plan_episodes(files, target) do
+    {plan, missing} =
+      Enum.reduce(files, {[], []}, fn
+        %{role: "episode", episodes: [first | _] = eps} = file, {plan, missing} ->
+          numbers = eps |> Enum.map(& &1.episode_number) |> Enum.sort()
+          found = Store.episodes(target, first.season_number, numbers)
+
+          if length(found) == length(numbers),
+            do: {[{file, found} | plan], missing},
+            else:
+              {plan, ["S#{Naming.pad(first.season_number)}E#{Naming.pad(hd(numbers))}" | missing]}
+
+        file, {plan, missing} ->
+          {[{file, []} | plan], missing}
+      end)
+
+    case Enum.uniq(missing) do
+      [] ->
+        {:ok, Enum.reverse(plan)}
+
+      codes ->
+        {:error,
+         "#{target.name} has no #{Enum.join(Enum.sort(codes), ", ")}; nothing was changed."}
+    end
+  end
+
+  # The " - 2160p" a version's name ends with, if it has one.
+  defp file_label(%{version_label: label, path: path}) when is_binary(label) do
+    if String.ends_with?(Path.rootname(path), " - " <> label), do: label
+  end
+
+  defp file_label(_), do: nil
+
+  defp rename_prefix(rel, old, new) do
+    base = Path.basename(rel)
+
+    renamed =
+      if String.starts_with?(base, old),
+        do: new <> String.replace_prefix(base, old, ""),
+        else: base
+
+    case Path.dirname(rel) do
+      "." -> renamed
+      dir -> Path.join(dir, renamed)
+    end
+  end
+
+  # Moves a file to `dest_for.(path)` (a free name next to it if taken) with
+  # its subtitles, which follow the video's new name.
+  defp move_file(library, file, dest_for, fields) do
+    dir = Libraries.dir(library)
+    dest = free_path(dir, dest_for.(file.path), file.path)
+    :ok = relocate(dir, file.path, dest)
+
+    for sub <- file.subtitles do
+      suffix = String.replace_prefix(sub.path, Path.rootname(file.path), "")
+      sub_dest = free_path(dir, Path.rootname(dest) <> suffix, sub.path)
+      :ok = relocate(dir, sub.path, sub_dest)
+      Repo.update!(Ecto.Changeset.change(sub, path: sub_dest))
+    end
+
+    Repo.update!(Ecto.Changeset.change(file, Keyword.put(fields, :path, dest)))
+  end
+
+  defp relocate(_dir, same, same), do: :ok
+
+  defp relocate(dir, from, to) do
+    case FS.move(Path.join(dir, from), Path.join(dir, to)) do
+      :ok ->
+        :ok
+
+      {:error, reason} ->
+        Repo.rollback("Couldn't move #{Path.basename(from)}: #{inspect(reason)}")
+    end
+  end
+
+  defp free_path(_dir, same, same), do: same
+
+  defp free_path(dir, wanted, _current) do
+    ext = Path.extname(wanted)
+    base = Path.rootname(wanted)
+
+    Stream.iterate(1, &(&1 + 1))
+    |> Stream.map(fn
+      1 -> wanted
+      n -> "#{base} - #{n}#{ext}"
+    end)
+    |> Enum.find(&(not File.exists?(Path.join(dir, &1))))
+  end
+
+  defp move_progress(type, from, to) do
+    unless Progress.get(type, to) do
+      Repo.update_all(from(p in Progress.Row, where: p.item_type == ^type and p.item_id == ^from),
+        set: [item_id: to]
+      )
+    end
+  end
+
+  defp cleanup(library, dir_path) do
+    dir = Libraries.dir(library)
+    abs = Path.join(dir, dir_path)
+
+    if File.dir?(abs) do
+      abs |> dirs_deepest_first() |> Enum.each(&File.rmdir/1)
+    end
+  end
+
+  defp dirs_deepest_first(dir) do
+    children = dir |> File.ls!() |> Enum.map(&Path.join(dir, &1)) |> Enum.filter(&File.dir?/1)
+    Enum.flat_map(children, &dirs_deepest_first/1) ++ [dir]
+  end
+
+  defp changed, do: Phoenix.PubSub.broadcast(Cinema.PubSub, "library", :library_changed)
+end
