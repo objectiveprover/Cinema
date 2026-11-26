@@ -29,7 +29,8 @@ defmodule Cinema.FakeTMDB do
   }
 
   def movies, do: @movies
-  def shows, do: @shows
+  @doc "The shows answered for, which a test may change for its own process (`:fake_tmdb_shows`)."
+  def shows, do: Process.get(:fake_tmdb_shows, @shows)
 
   @doc "Use as a `Req.Test` stub: `Req.Test.stub(Cinema.Metadata.TMDB, &Cinema.FakeTMDB.call/1)`."
   def call(conn) do
@@ -60,7 +61,7 @@ defmodule Cinema.FakeTMDB do
     year = conn.query_params["first_air_date_year"]
 
     results =
-      for {id, s} <- @shows,
+      for {id, s} <- shows(),
           String.contains?(Cinema.Match.normalize(s["name"]), query),
           year in [nil, ""] or String.starts_with?(s["first_air_date"], year),
           do: show_summary(id, s)
@@ -93,7 +94,7 @@ defmodule Cinema.FakeTMDB do
   end
 
   defp route(conn, ["3", "tv", "episode_group", group]) do
-    case Enum.find(@shows, fn {_, s} -> s["absolute_group"] == group end) do
+    case Enum.find(shows(), fn {_, s} -> s["absolute_group"] == group end) do
       nil ->
         not_found(conn)
 
@@ -114,7 +115,7 @@ defmodule Cinema.FakeTMDB do
   end
 
   defp route(conn, ["3", "tv", id]) do
-    with_title(conn, @shows, id, fn id, s ->
+    with_title(conn, shows(), id, fn id, s ->
       show_summary(id, s)
       |> Map.merge(%{
         "seasons" => for({n, count} <- Enum.sort(s["seasons"]), do: %{"season_number" => n, "episode_count" => count}),
@@ -128,22 +129,22 @@ defmodule Cinema.FakeTMDB do
   end
 
   defp route(conn, ["3", "tv", id, "images"]) do
-    with_title(conn, @shows, id, fn id, _ -> %{"id" => id, "posters" => [%{"file_path" => "/t#{id}.jpg"}], "backdrops" => [], "logos" => []} end)
+    with_title(conn, shows(), id, fn id, _ -> %{"id" => id, "posters" => [%{"file_path" => "/t#{id}.jpg"}], "backdrops" => [], "logos" => []} end)
   end
 
   defp route(conn, ["3", "tv", id, "season", n]) do
-    with_title(conn, @shows, id, fn id, s ->
+    with_title(conn, shows(), id, fn id, s ->
       n = String.to_integer(n)
 
       case s["seasons"][n] do
         nil -> nil
-        count -> %{"season_number" => n, "name" => "Season #{n}", "episodes" => Enum.map(1..count, &episode(id, n, &1))}
+        count -> %{"season_number" => n, "name" => "Season #{n}", "episodes" => Enum.map(1..count//1, &episode(id, n, &1))}
       end
     end)
   end
 
   defp route(conn, ["3", "tv", id, "season", n, "episode", e]) do
-    with_title(conn, @shows, id, fn id, s ->
+    with_title(conn, shows(), id, fn id, s ->
       {n, e} = {String.to_integer(n), String.to_integer(e)}
       if (s["seasons"][n] || 0) >= e, do: episode(id, n, e)
     end)

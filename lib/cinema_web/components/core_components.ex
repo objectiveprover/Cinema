@@ -21,4 +21,50 @@ defmodule CinemaWeb.CoreComponents do
     </div>
     """
   end
+
+  @doc """
+  A modal dialog over the page, for edits that need a long list or several
+  fields, so the page's layout stays as it is. Render it only while it's
+  open (from an assign): it opens itself when it appears, and Escape, a
+  click outside it or a `Cancel` button with `phx-click={@on_close}` push
+  `on_close`, which should clear that assign.
+  """
+  attr :id, :string, required: true
+  attr :title, :string, required: true
+  attr :on_close, :string, required: true
+  slot :subtitle
+  slot :inner_block, required: true
+
+  def modal(assigns) do
+    ~H"""
+    <dialog
+      id={@id}
+      class="modal"
+      phx-hook=".Modal"
+      phx-mounted={JS.ignore_attributes(["open"])}
+      data-close={@on_close}
+      aria-labelledby={"#{@id}-title"}
+    >
+      <div class="modal__panel">
+        <h2 id={"#{@id}-title"} class="modal__title">{@title}</h2>
+        <p :if={@subtitle != []} class="modal__subtitle muted">{render_slot(@subtitle)}</p>
+        {render_slot(@inner_block)}
+      </div>
+    </dialog>
+    <script :type={Phoenix.LiveView.ColocatedHook} name=".Modal">
+      export default {
+        mounted() {
+          const close = () => this.pushEvent(this.el.dataset.close, {})
+          this.el.addEventListener("cancel", (event) => { event.preventDefault(); close() })
+          // The dialog has no padding, so a click on the dialog itself is a click outside the panel.
+          this.el.addEventListener("click", (event) => { if (event.target === this.el) close() })
+          this.el.showModal()
+        },
+        updated() {
+          if (!this.el.open) this.el.showModal()
+        }
+      }
+    </script>
+    """
+  end
 end

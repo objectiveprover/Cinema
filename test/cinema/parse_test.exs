@@ -97,4 +97,25 @@ defmodule Cinema.ParseTest do
     refute Parse.video?("a.nfo")
     assert Parse.subtitle?("a.en.srt")
   end
+
+  # {file name, title it belongs to, clean extra title}
+  @extra_titles [
+    {"The IT Crowd Extras 1 - Series 1 DVD-RIP x264 S4L.mkv", "The IT Crowd",
+     "Extras 1 - Series 1"},
+    {"Beyond the Book - Season Two.mkv", "The Leftovers", "Beyond the Book - Season Two"},
+    {"Heat.1995.Behind.The.Scenes.1080p.BluRay.mkv", "Heat", "Behind The Scenes"},
+    {"Making Of.mkv", "Heat", "Making Of"},
+    {"[Grp] Interview with the cast [ABCD1234].mkv", "Dark", "Interview with the cast"},
+    {"The.IT.Crowd.mkv", "The IT Crowd", "The IT Crowd"},
+    {"1080p.mkv", "Heat", "1080p"}
+  ]
+
+  for {name, owner, expected} <- @extra_titles do
+    @name name
+    @owner owner
+    @expected expected
+    test "extra title: #{name}" do
+      assert Parse.extra_title(@name, @owner) == @expected
+    end
+  end
 end

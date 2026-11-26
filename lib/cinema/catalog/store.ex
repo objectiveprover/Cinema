@@ -83,6 +83,18 @@ defmodule Cinema.Catalog.Store do
         conflict_target: [:show_id, :season_number, :episode_number]
       )
     end
+
+    # The response replaces what was catalogued: episodes it no longer lists
+    # go, unless a file holds them.
+    numbers = Enum.map(rows, & &1.episode_number)
+
+    Repo.delete_all(
+      from e in Episode,
+        where:
+          e.show_id == ^show.id and e.season_number == ^season.season_number and
+            e.episode_number not in ^numbers and
+            e.id not in subquery(from fe in "file_episodes", select: fe.episode_id)
+    )
   end
 
   @doc "The episodes of a show with these numbers, in order (missing ones left out)."

@@ -23,7 +23,14 @@ defmodule CinemaWeb.ConfigLive do
           do: Phoenix.PubSub.subscribe(Cinema.PubSub, topic)
     end
 
-    {:ok, assign(socket, page_title: "Config", tabs: @tabs, searches: %{}, renaming: nil)}
+    {:ok,
+     assign(socket,
+       page_title: "Config",
+       tabs: @tabs,
+       searches: %{},
+       renaming: nil,
+       modal: nil
+     )}
   end
 
   @impl true
@@ -101,10 +108,103 @@ defmodule CinemaWeb.ConfigLive do
     {:noreply, socket |> update(:searches, &Map.delete(&1, item.id)) |> load(:import)}
   end
 
-  def handle_event("episode", %{"id" => id, "path" => path} = params, socket) do
+  # ---- Modals: an extra, a subtitle's video, an episode
+
+  def handle_event("open_extra", %{"id" => id, "path" => path}, socket) do
     item = Import.get!(id)
-    Import.choose(item, path, Map.take(params, ~w(tmdb_id season episodes)))
-    {:noreply, load(socket, :import)}
+    file = held_file(item, path)
+    name = Import.title_name(item.library, file["tmdb_id"])
+
+    modal = %{
+      kind: :extra,
+      item: item,
+      file: file,
+      title_name: name,
+      extra: "other",
+      title: Cinema.Parse.extra_title(path, name),
+      season: get_in(file, ["guess", "season"])
+    }
+
+    {:noreply, assign(socket, :modal, modal)}
+  end
+
+  def handle_event("open_subtitle", %{"id" => id, "path" => path}, socket) do
+    item = Import.get!(id)
+
+    {:noreply,
+     assign(socket, :modal, %{kind: :subtitle, item: item, file: held_file(item, path)})}
+  end
+
+  def handle_event("open_episode", %{"id" => id, "path" => path}, socket) do
+    item = Import.get!(id)
+    file = held_file(item, path)
+
+    seasons =
+      case Import.show(item.library, file["tmdb_id"]) do
+        nil -> []
+        show -> Cinema.Catalog.seasons(show)
+      end
+
+    {:noreply,
+     assign(socket, :modal, %{kind: :episode, item: item, file: file, seasons: seasons})}
+  end
+
+  def handle_event("close_modal", _, socket), do: {:noreply, assign(socket, :modal, nil)}
+
+  def handle_event("preview_extra", params, %{assigns: %{modal: %{kind: :extra}}} = socket) do
+    modal =
+      Map.merge(socket.assigns.modal, %{
+        extra: params["extra"],
+        title: params["title"],
+        season: params["season"]
+      })
+
+    {:noreply, assign(socket, :modal, modal)}
+  end
+
+  def handle_event("preview_extra", _params, socket), do: {:noreply, socket}
+
+  def handle_event("mark_extra", %{"id" => id, "path" => path} = params, socket) do
+    Import.choose(Import.get!(id), path, Map.take(params, ~w(tmdb_id extra title season)))
+    {:noreply, socket |> assign(:modal, nil) |> load(:import)}
+  end
+
+  def handle_event("pair_subtitle", %{"id" => id, "path" => path, "target" => target}, socket) do
+    choice =
+      case target do
+        "file:" <> file_id -> %{"file_id" => file_id}
+        "video:" <> rel -> %{"video" => rel}
+      end
+
+    Import.choose_subtitle(Import.get!(id), path, choice)
+    {:noreply, socket |> assign(:modal, nil) |> load(:import)}
+  end
+
+  def handle_event("pair_subtitle", _params, socket),
+    do: {:noreply, put_flash(socket, :error, "Pick a video.")}
+
+  def handle_event("pick_episodes", %{"id" => id, "path" => path} = params, socket) do
+    picked =
+      for value <- params["episodes"] || [],
+          [s, e] = String.split(value, ":"),
+          do: {String.to_integer(s), String.to_integer(e)}
+
+    case picked |> Enum.map(&elem(&1, 0)) |> Enum.uniq() do
+      [season] ->
+        Import.choose(Import.get!(id), path, %{
+          "tmdb_id" => params["tmdb_id"],
+          "season" => season,
+          "episodes" => Enum.map(picked, &elem(&1, 1))
+        })
+
+        {:noreply, socket |> assign(:modal, nil) |> load(:import)}
+
+      [] ->
+        {:noreply, put_flash(socket, :error, "Pick an episode.")}
+
+      _ ->
+        {:noreply, put_flash(socket, :error, "One file can only hold episodes of one season.")}
+    end
   end
 
   # ---- Libraries ------------------------------------------------------------
@@ -276,6 +376,7 @@ defmodule CinemaWeb.ConfigLive do
       <.trash_tab :if={@tab == :trash} entries={@trash} days={@trash_days} />
       <.settings_tab :if={@tab == :settings} form={@settings} />
       <.status_tab :if={@tab == :status} status={@status} />
+      <.import_modal :if={@modal} modal={@modal} />
     </Layouts.app>
     """
   end
@@ -336,7 +437,11 @@ defmodule CinemaWeb.ConfigLive do
       </div>
       <p :if={@item.message} class="stack">{@item.message}</p>
 
-      <div :if={@item.status == "failed"} class="form-row" style="margin-top: var(--space-2)">
+      <div
+        :if={@item.status in ["failed", "needs_match"]}
+        class="form-row"
+        style="margin-top: var(--space-2)"
+      >
         <button type="button" class="button" phx-click="retry" phx-value-id={@item.id}>Try again</button>
       </div>
 
@@ -374,15 +479,25 @@ defmodule CinemaWeb.ConfigLive do
       <div :for={file <- @item.files} class="video">
         <div>
           <p class="video__path">{file["path"]}</p>
-          <p class="small muted">{guess_label(file["guess"])}</p>
+          <p :if={file["type"] == "subtitle"} class="small muted">
+            Subtitle{if file["language"], do: " · #{String.upcase(file["language"])}"}
+          </p>
+          <p :if={file["type"] != "subtitle"} class="small muted">{guess_label(file["guess"])}</p>
           <p :if={file["label"]} class="small muted">{file["label"]}</p>
         </div>
         <div class="stack">
           <p :if={file["status"] == "matched"}>
-            <span class="tag tag--muted">Matched</span> {file["match"]}
+            <span class="tag tag--muted">{if file["extra"], do: "Extra", else: "Matched"}</span>
+            {file["match"]}
           </p>
           <p :if={file["status"] == "duplicate"}>{file["match"]}</p>
-          <p :if={file["reason"]}>{file["reason"]}</p>
+          <p :if={file["reason"]}>
+            <span :if={file["not_listed"]} class="tag">Not on TMDB</span>
+            {file["reason"]}
+          </p>
+          <p :if={suggestion = top_suggestion(file)} class="small muted">
+            Suggested: {suggestion}
+          </p>
           <div :if={file["existing"] not in [nil, []]} class="small">
             <p class="label">Already in the library</p>
             <p :for={e <- file["existing"]} class="video__path">
@@ -395,18 +510,42 @@ defmodule CinemaWeb.ConfigLive do
             path={file["path"]}
             candidates={file["candidates"]}
           />
-          <.episode_form
-            :if={
-              file["status"] == "unmatched" and @item.library.kind == "shows" and
-                file["tmdb_id"] != nil
-            }
-            item={@item}
-            file={file}
-          />
+          <div :if={actions?(@item, file)} class="form-row">
+            <button
+              :if={choose_episode?(@item, file)}
+              type="button"
+              class="button"
+              phx-click="open_episode"
+              phx-value-id={@item.id}
+              phx-value-path={file["path"]}
+            >
+              Choose episode
+            </button>
+            <button
+              :if={mark_extra?(@item, file)}
+              type="button"
+              class="button"
+              phx-click="open_extra"
+              phx-value-id={@item.id}
+              phx-value-path={file["path"]}
+            >
+              Mark as extra
+            </button>
+            <button
+              :if={choose_video?(file)}
+              type="button"
+              class="button"
+              phx-click="open_subtitle"
+              phx-value-id={@item.id}
+              phx-value-path={file["path"]}
+            >
+              Choose video
+            </button>
+          </div>
         </div>
       </div>
 
-      <div :if={@item.status == "needs_match"} class="video">
+      <div :if={@item.status == "needs_match" and unmatched(@item) != []} class="video">
         <div>
           <p class="label">Search TMDB</p>
           <p class="small muted">
@@ -492,33 +631,204 @@ defmodule CinemaWeb.ConfigLive do
     """
   end
 
-  defp episode_form(assigns) do
+  defp video_row?(file), do: file["type"] in [nil, "video"]
+
+  defp choose_episode?(item, file),
+    do:
+      video_row?(file) and item.library.kind == "shows" and file["status"] == "unmatched" and
+        file["tmdb_id"] != nil
+
+  defp mark_extra?(item, file),
+    do:
+      video_row?(file) and item.status in ["needs_match", "duplicate"] and
+        file["status"] in ["unmatched", "duplicate"] and file["tmdb_id"] != nil
+
+  defp choose_video?(file),
+    do:
+      file["type"] == "subtitle" and file["status"] == "unpaired" and
+        (file["suggestions"] || file["library"] || []) != []
+
+  defp actions?(item, file),
+    do: choose_episode?(item, file) or mark_extra?(item, file) or choose_video?(file)
+
+  defp top_suggestion(%{"type" => "subtitle", "status" => "unpaired"} = file) do
+    case file["suggestions"] || file["library"] || [] do
+      [%{"reason" => reason} = s | _] when is_binary(reason) -> "#{s["label"]} (#{reason})"
+      _ -> nil
+    end
+  end
+
+  defp top_suggestion(_file), do: nil
+
+  # ---- Modals
+
+  attr :modal, :map, required: true
+
+  defp import_modal(%{modal: %{kind: :extra}} = assigns) do
     ~H"""
-    <form class="form-row" phx-submit="episode" phx-value-id={@item.id}>
-      <input type="hidden" name="path" value={@file["path"]} />
-      <input type="hidden" name="tmdb_id" value={@file["tmdb_id"]} />
-      <label class="field">
-        <span class="small muted">Season</span>
-        <input
-          class="input input--short"
-          name="season"
-          inputmode="numeric"
-          value={@file["guess"]["season"]}
-        />
-      </label>
-      <label class="field">
-        <span class="small muted">Episode</span>
-        <input
-          class="input input--short"
-          name="episodes"
-          placeholder="3 or 3-4"
-          value={Enum.join(@file["guess"]["episodes"] || [], "-")}
-        />
-      </label>
-      <button class="button">Use</button>
-    </form>
+    <.modal id="extra-modal" title="Mark as extra" on_close="close_modal">
+      <:subtitle>{@modal.file["path"]}</:subtitle>
+      <form
+        id="extra-form"
+        class="modal__body"
+        phx-submit="mark_extra"
+        phx-change="preview_extra"
+        phx-value-id={@modal.item.id}
+      >
+        <input type="hidden" name="path" value={@modal.file["path"]} />
+        <input type="hidden" name="tmdb_id" value={@modal.file["tmdb_id"]} />
+        <div class="form-grid">
+          <div class="field">
+            <span class="small muted">Belongs to</span>
+            <span class="lead">{@modal.title_name || "TMDB #{@modal.file["tmdb_id"]}"}</span>
+          </div>
+          <label class="field">
+            <span class="small muted">Kind</span>
+            <select class="select" name="extra">
+              <option
+                :for={kind <- extra_kinds()}
+                value={kind}
+                selected={kind == @modal.extra}
+              >
+                {Cinema.Naming.extra_dir(kind)}
+              </option>
+            </select>
+          </label>
+          <label class="field">
+            <span class="small muted">Title</span>
+            <input class="input" name="title" value={@modal.title} required />
+          </label>
+          <label :if={@modal.item.library.kind == "shows"} class="field">
+            <span class="small muted">Season</span>
+            <input
+              class="input input--short"
+              name="season"
+              inputmode="numeric"
+              value={@modal.season}
+            />
+            <span class="field__hint">Empty for the whole show; 0 is Specials.</span>
+          </label>
+        </div>
+        <p class="field__hint" style="margin-top: var(--space-3)">
+          Saved as <span class="num">{extra_preview(@modal)}</span>
+        </p>
+        <div class="modal__actions">
+          <button class="button button--primary">Mark as extra</button>
+          <button type="button" class="link-button" phx-click="close_modal">Cancel</button>
+        </div>
+      </form>
+    </.modal>
     """
   end
+
+  defp import_modal(%{modal: %{kind: :subtitle}} = assigns) do
+    ~H"""
+    <.modal id="subtitle-modal" title="Which video is this subtitle for?" on_close="close_modal">
+      <:subtitle>
+        {@modal.file["path"]}
+        {if @modal.file["language"], do: " · #{String.upcase(@modal.file["language"])}"}
+      </:subtitle>
+      <form
+        id="subtitle-form"
+        class="modal__body"
+        phx-submit="pair_subtitle"
+        phx-value-id={@modal.item.id}
+      >
+        <input type="hidden" name="path" value={@modal.file["path"]} />
+        <label
+          :for={{s, i} <- Enum.with_index(@modal.file["suggestions"] || [])}
+          class="choice"
+        >
+          <input type="radio" name="target" value={"video:" <> s["path"]} checked={i == 0} />
+          <span class="choice__name">
+            {s["label"]} <span class="small muted">{Path.basename(s["path"])}</span>
+          </span>
+          <span class="small muted">{s["reason"]}</span>
+        </label>
+        <label :for={{s, i} <- Enum.with_index(@modal.file["library"] || [])} class="choice">
+          <input type="radio" name="target" value={"file:#{s["file_id"]}"} checked={i == 0} />
+          <span class="choice__name">
+            {s["label"]} <span class="small muted">{s["path"]}</span>
+          </span>
+          <span class="small muted">{s["reason"]}</span>
+        </label>
+        <p class="field__hint" style="margin-top: var(--space-2)">
+          It's named after the video, and numbered if that video already has a subtitle in this language.
+        </p>
+        <div class="modal__actions">
+          <button class="button button--primary">Use this video</button>
+          <button type="button" class="link-button" phx-click="close_modal">Cancel</button>
+        </div>
+      </form>
+    </.modal>
+    """
+  end
+
+  defp import_modal(%{modal: %{kind: :episode}} = assigns) do
+    ~H"""
+    <.modal id="episode-modal" title="Which episode is this?" on_close="close_modal">
+      <:subtitle>{@modal.file["path"]}</:subtitle>
+      <form
+        id="episode-form"
+        class="modal__body"
+        phx-submit="pick_episodes"
+        phx-value-id={@modal.item.id}
+      >
+        <input type="hidden" name="path" value={@modal.file["path"]} />
+        <input type="hidden" name="tmdb_id" value={@modal.file["tmdb_id"]} />
+        <p :if={@modal.seasons == []} class="muted">No episodes of this show are catalogued.</p>
+        <div :for={%{season: season, episodes: episodes} <- @modal.seasons} class="choice-group">
+          <span class="label">
+            {if season.season_number == 0, do: "Specials", else: "Season #{season.season_number}"}
+          </span>
+          <label :for={{e, file} <- episodes} class={["choice", file && "choice--present"]}>
+            <input
+              type="checkbox"
+              name="episodes[]"
+              value={"#{e.season_number}:#{e.episode_number}"}
+              checked={guessed?(@modal.file, e)}
+            />
+            <span class="choice__name">
+              <span class="num">
+                S{Cinema.Naming.pad(e.season_number)}E{Cinema.Naming.pad(e.episode_number)}
+              </span>
+              {e.name}
+            </span>
+            <span class="small muted num">{e.air_date}</span>
+          </label>
+        </div>
+        <div class="modal__actions">
+          <button class="button button--primary">Use</button>
+          <button type="button" class="link-button" phx-click="close_modal">Cancel</button>
+          <span class="small muted">Tick several for a file that holds more than one episode.</span>
+        </div>
+      </form>
+    </.modal>
+    """
+  end
+
+  defp extra_kinds, do: ["other" | Enum.sort(Import.extra_kinds() -- ["other"])]
+
+  defp extra_preview(%{item: item, file: file, extra: kind, title: title, season: season}) do
+    season_dir =
+      case Integer.parse(to_string(season)) do
+        {n, ""} when item.library.kind == "shows" -> Cinema.Naming.season_dir(n)
+        _ -> nil
+      end
+
+    [
+      season_dir,
+      Cinema.Naming.extra_dir(kind),
+      Cinema.Naming.extra_file(title, Path.extname(file["path"]))
+    ]
+    |> Enum.reject(&is_nil/1)
+    |> Path.join()
+  end
+
+  defp guessed?(%{"guess" => %{"season" => s, "episodes" => eps}}, e) when is_list(eps),
+    do: e.season_number == s and e.episode_number in eps
+
+  defp guessed?(_file, _e), do: false
 
   attr :path, :string, default: nil
 
@@ -526,6 +836,9 @@ defmodule CinemaWeb.ConfigLive do
   defp poster(assigns), do: ~H|<img src={"/images/w342#{@path}"} alt="" loading="lazy" />|
 
   defp unmatched(item), do: Enum.filter(item.files, &(&1["status"] == "unmatched"))
+
+  defp held_file(item, path),
+    do: Enum.find(item.files, &(&1["path"] == path)) || %{"path" => path}
 
   defp first_title(item) do
     Enum.find_value(item.files, fn f ->

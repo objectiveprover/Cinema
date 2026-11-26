@@ -567,6 +567,94 @@ textarea {
   margin-top: var(--space-2);
 }
 
+/* ---- Modal: edits that need a long list or several fields ---------- */
+
+.modal {
+  width: min(56rem, calc(100vw - 2 * var(--margin)));
+  max-height: 85vh;
+  padding: 0;
+  border: var(--border) solid var(--ink);
+  border-top: var(--rule-1) solid var(--ink);
+  border-radius: 0;
+  background: var(--paper);
+  color: var(--ink);
+  overflow: auto;
+}
+
+.modal::backdrop {
+  background: rgb(255 255 255 / 0.88);
+}
+
+body:has(.modal[open]) {
+  overflow: hidden;
+}
+
+.modal__panel {
+  padding: var(--space-3) var(--space-4) 0;
+}
+
+.modal__title {
+  font-size: var(--t-head);
+  font-weight: 700;
+  line-height: 1.05;
+  letter-spacing: -0.02em;
+}
+
+.modal__subtitle {
+  margin-top: var(--space-1);
+  overflow-wrap: anywhere;
+}
+
+.modal__body {
+  margin-top: var(--space-3);
+}
+
+/* The actions stay in view while a long list scrolls under them. */
+.modal__actions {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+  padding-block: var(--space-2) var(--space-3);
+  border-top: var(--border) solid var(--ink);
+  background: var(--paper);
+}
+
+.choice-group + .choice-group {
+  margin-top: var(--space-3);
+}
+
+.choice-group > .label {
+  display: block;
+  margin-bottom: var(--space-1);
+}
+
+.choice {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: var(--space-2);
+  align-items: baseline;
+  padding-block: var(--space-1);
+  border-bottom: var(--border) solid var(--grey-light);
+  cursor: pointer;
+}
+
+.choice input {
+  accent-color: var(--ink);
+}
+
+.choice__name {
+  overflow-wrap: anywhere;
+}
+
+.choice--present .choice__name::after {
+  content: " · in the library";
+  color: var(--grey);
+  font-size: var(--t-small);
+}
+
 /* ---- Tiles: a poster (or still) with its title under it -------------- */
 
 .tiles {

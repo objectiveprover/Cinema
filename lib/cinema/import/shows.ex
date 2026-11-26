@@ -9,6 +9,7 @@ defmodule Cinema.Import.Shows do
   import Ecto.Query
   alias Cinema.{Match, Naming, Repo, TMDB}
   alias Cinema.Catalog.{MediaFile, Show, Store}
+  alias Cinema.Libraries.Library
 
   @impl true
   def match(%{guess: guess}, manual) do
@@ -64,7 +65,8 @@ defmodule Cinema.Import.Shows do
   def catalogue(library, tmdb_id, opts \\ []) do
     with {:ok, details} <- TMDB.tv(tmdb_id, opts),
          {:ok, _} <- TMDB.tv_images(tmdb_id, opts),
-         {:ok, seasons} <- seasons(tmdb_id, details, opts) do
+         numbers = Enum.map(details["seasons"] || [], & &1["season_number"]),
+         {:ok, seasons} <- seasons(tmdb_id, numbers, opts) do
       Store.upsert_show(library, tmdb_id, details, seasons)
     else
       {:error, :not_found} -> {:error, "TMDB has no show #{tmdb_id}."}
@@ -73,9 +75,20 @@ defmodule Cinema.Import.Shows do
     end
   end
 
-  defp seasons(tmdb_id, details, opts) do
-    (details["seasons"] || [])
-    |> Enum.reduce_while({:ok, []}, fn %{"season_number" => n}, {:ok, acc} ->
+  @impl true
+  def refresh_seasons(%Show{} = show, numbers) do
+    with {:ok, details} <- TMDB.tv(show.tmdb_id, force: true),
+         {:ok, seasons} <- seasons(show.tmdb_id, numbers, force: true) do
+      Store.upsert_show(%Library{id: show.library_id}, show.tmdb_id, details, seasons)
+    else
+      {:error, :not_found} -> {:error, "TMDB has no show #{show.tmdb_id}."}
+      error -> Cinema.Import.Run.tmdb_error(error)
+    end
+  end
+
+  defp seasons(tmdb_id, numbers, opts) do
+    numbers
+    |> Enum.reduce_while({:ok, []}, fn n, {:ok, acc} ->
       case TMDB.season(tmdb_id, n, opts) do
         {:ok, season} -> {:cont, {:ok, [season | acc]}}
         {:error, :not_found} -> {:cont, {:ok, acc}}
@@ -96,7 +109,8 @@ defmodule Cinema.Import.Shows do
 
         if length(episodes) == length(numbers),
           do: {:ok, %{show: show, season: season, episodes: episodes}},
-          else: {:unmatched, "#{code(season, numbers)} isn't listed on TMDB for #{show.name}."}
+          else:
+            {:not_listed, season, "TMDB doesn't list #{code(season, numbers)} for #{show.name}."}
 
       {:unmatched, reason} ->
         {:unmatched, reason}

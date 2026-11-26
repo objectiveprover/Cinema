@@ -2,15 +2,22 @@ defmodule Cinema.Import.Run do
   @moduledoc """
   Imports one release from an inbox.
 
-  1. Lists and classifies its files (`Cinema.Import.Release`).
+  1. Lists and classifies its files (`Cinema.Import.Release`), and pairs
+     every subtitle with a video or extra of the release.
   2. Matches every main video to a title; if any can't be matched, the whole
-     release waits in the inbox for the user (`needs_match`).
+     release waits in the inbox for the user (`needs_match`). Videos the
+     user marked as extras skip this and belong to the title they chose.
   3. Catalogues the titles (stored metadata first) and settles which episode
-     each video is.
-  4. Probes the videos and looks for duplicates already in the library; if
+     each video is. An episode the stored data doesn't list makes Cinema ask
+     TMDB again, once per title, before giving up.
+  4. Waits for the user if a subtitle's video can't be told (subtitles are
+     never thrown away).
+  5. Probes the videos and looks for duplicates already in the library; if
      there are some, the release waits for a decision (`duplicate`).
-  5. Moves videos, subtitles and extras into the library, recording each
+  6. Moves videos, subtitles and extras into the library, recording each
      file's original name, and sends everything else to the trash.
+
+  A release with only subtitles adds them to files already in the library.
 
   Each file's row is written right after the file is moved, so the database
   matches the disk even if a run stops halfway; running again picks up
@@ -19,8 +26,8 @@ defmodule Cinema.Import.Run do
   require Logger
   import Ecto.Query
 
-  alias Cinema.{FS, Libraries, Naming, Probe, Repo}
-  alias Cinema.Catalog.{MediaFile, Store, SubtitleFile}
+  alias Cinema.{FS, Libraries, Naming, Parse, Probe, Repo}
+  alias Cinema.Catalog.{MediaFile, Movie, Show, Store, SubtitleFile}
   alias Cinema.Import.{Item, Kind, Release}
 
   @doc "Runs the import of `item`; returns the updated item."
@@ -62,30 +69,64 @@ defmodule Cinema.Import.Run do
   end
 
   defp process(ctx) do
-    with :ok <- present(ctx),
-         files = Release.files(ctx.root, ctx.inbox),
-         %{video: [_ | _]} = parts <- Release.classify(files) |> no_videos(),
-         {:ok, matched} <- match_all(ctx, parts.video),
-         {:ok, titles} <- catalogue_all(ctx, matched),
-         {:ok, assigned} <- resolve_all(ctx, matched, titles),
-         assigned = probe_all(assigned),
-         {:ok, plan} <- check_duplicates(ctx, assigned) do
-      apply_plan(ctx, parts, plan, titles)
+    with :ok <- present(ctx) do
+      parts = ctx.root |> Release.files(ctx.inbox) |> Release.classify()
+
+      case parts do
+        %{video: [_ | _]} ->
+          import_videos(ctx, parts)
+
+        %{extra: [], subtitle: [_ | _]} ->
+          import_subtitles(ctx, parts)
+
+        _ ->
+          {:error, "There's no video here to import (extras alone aren't imported)."}
+      end
     end
   end
 
   defp present(%{root: root}),
     do: if(File.exists?(root), do: :ok, else: {:gone, "It's no longer in the inbox."})
 
-  defp no_videos(%{video: []}),
-    do: {:error, "There's no video here to import (extras alone aren't imported)."}
+  defp import_videos(ctx, parts) do
+    {paired, ambiguous} =
+      Release.pair_subtitles(
+        parts.subtitle,
+        targets(parts, ctx.item.manual),
+        chosen_videos(ctx.item.manual)
+      )
 
-  defp no_videos(parts), do: parts
+    result =
+      with {:ok, matched} <- match_all(ctx, parts.video),
+           {:ok, titles} <- catalogue_all(ctx, matched),
+           {:ok, assigned} <- resolve_all(ctx, matched, titles),
+           :ok <- subtitles_settled(ctx, assigned, ambiguous),
+           {main, owned} = split_extras(assigned),
+           main = probe_all(main),
+           {:ok, plan} <- check_duplicates(ctx, main) do
+        apply_plan(ctx, parts, Map.merge(plan, %{owned: owned, subtitles: paired}), titles)
+      end
+
+    ask_about_subtitles(result, ambiguous)
+  end
+
+  # What a subtitle can belong to: the videos (main unless marked as an
+  # extra) and the extras of the release, samples aside.
+  defp targets(parts, manual) do
+    Enum.map(parts.video, &Map.put(&1, :main?, not extra_choice?(manual[&1.rel]))) ++
+      for(e <- parts.extra, e.extra_kind != "sample", do: Map.put(e, :main?, false))
+  end
+
+  defp extra_choice?(%{"extra" => kind, "tmdb_id" => _}) when is_binary(kind), do: true
+  defp extra_choice?(_), do: false
+
+  defp chosen_videos(manual),
+    do: for({path, %{"video" => rel}} <- manual, into: %{}, do: {path, rel})
 
   # ---- Matching -----------------------------------------------------------
 
   defp match_all(ctx, videos) do
-    results = Enum.map(videos, &{&1, ctx.kind.match(&1, Map.get(ctx.item.manual, &1.rel, %{}))})
+    results = Enum.map(videos, &{&1, match(ctx, &1, Map.get(ctx.item.manual, &1.rel, %{}))})
 
     case Enum.find(results, &match?({_, {:error, _}}, &1)) do
       {_, {:error, message}} ->
@@ -99,6 +140,12 @@ defmodule Cinema.Import.Run do
              "Some videos need to be matched by hand."}
     end
   end
+
+  # A video marked as an extra belongs to the title chosen with it.
+  defp match(_ctx, _video, %{"extra" => kind, "tmdb_id" => id} = manual) when is_binary(kind),
+    do: {:ok, %{tmdb_id: id, extra: kind, title: manual["title"], season: manual["season"]}}
+
+  defp match(ctx, video, manual), do: ctx.kind.match(video, manual)
 
   defp describe_match({video, {:ok, match}}),
     do: file_info(video, %{"status" => "matched", "tmdb_id" => match.tmdb_id})
@@ -116,19 +163,23 @@ defmodule Cinema.Import.Run do
 
     Map.merge(
       %{
+        "type" => "video",
         "path" => video.rel,
-        "size" => video.size,
-        "guess" => %{
-          "title" => guess.title,
-          "year" => guess.year,
-          "season" => guess.season,
-          "episodes" => guess.episodes,
-          "absolute" => guess.absolute
-        }
+        "size" => video[:size],
+        "guess" => guess_info(guess)
       },
       extra
     )
   end
+
+  defp guess_info(guess),
+    do: %{
+      "title" => guess.title,
+      "year" => guess.year,
+      "season" => guess.season,
+      "episodes" => guess.episodes,
+      "absolute" => guess.absolute
+    }
 
   defp catalogue_all(ctx, matched) do
     matched
@@ -142,22 +193,66 @@ defmodule Cinema.Import.Run do
     end)
   end
 
+  # Episodes the stored data doesn't list make Cinema ask TMDB again (once
+  # per title, for just those seasons) and settle those videos again.
   defp resolve_all(ctx, matched, titles) do
-    results =
-      Enum.map(matched, fn {v, m} ->
-        {v, m, ctx.kind.resolve(v, m, Map.fetch!(titles, m.tmdb_id))}
-      end)
+    first = Enum.map(matched, fn {v, m} -> {v, m, resolve(ctx, v, m, titles)} end)
 
+    missing =
+      for {_, m, {:not_listed, season, _}} <- first, reduce: %{} do
+        acc -> Map.update(acc, m.tmdb_id, [season], &Enum.uniq([season | &1]))
+      end
+
+    with {:ok, titles} <- refresh_titles(ctx, missing, titles) do
+      first
+      |> Enum.map(fn
+        {v, m, {:not_listed, _, _}} -> {v, m, resolve(ctx, v, m, titles)}
+        settled -> settled
+      end)
+      |> settled_or_hold(ctx)
+    end
+  end
+
+  defp resolve(_ctx, video, %{extra: kind} = m, titles) do
+    title = Map.fetch!(titles, m.tmdb_id)
+
+    {:ok,
+     Map.merge(owner_key(title), %{
+       extra: kind,
+       extra_title: m[:title] || Parse.extra_title(video.rel, title_name(title)),
+       season: m[:season]
+     })}
+  end
+
+  defp resolve(ctx, video, m, titles),
+    do: ctx.kind.resolve(video, m, Map.fetch!(titles, m.tmdb_id))
+
+  defp refresh_titles(_ctx, missing, titles) when missing == %{}, do: {:ok, titles}
+
+  defp refresh_titles(ctx, missing, titles) do
+    Enum.reduce_while(missing, {:ok, titles}, fn {id, seasons}, {:ok, acc} ->
+      case ctx.kind.refresh_seasons(Map.fetch!(acc, id), Enum.sort(seasons)) do
+        {:ok, title} -> {:cont, {:ok, Map.put(acc, id, title)}}
+        {:error, message} -> {:halt, {:error, message}}
+      end
+    end)
+  end
+
+  defp settled_or_hold(results, ctx) do
     if Enum.all?(results, &match?({_, _, {:ok, _}}, &1)) do
       {:ok, Enum.map(results, fn {v, _m, {:ok, a}} -> {v, a} end)}
     else
       infos =
         Enum.map(results, fn
-          {v, m, {:ok, a}} ->
+          {v, _m, {:ok, a}} ->
+            matched_info(ctx, v, a)
+
+          {v, m, {:not_listed, _season, reason}} ->
             file_info(v, %{
-              "status" => "matched",
+              "status" => "unmatched",
               "tmdb_id" => m.tmdb_id,
-              "match" => ctx.kind.describe(a)
+              "reason" => reason,
+              "not_listed" => true
             })
 
           {v, m, {:unmatched, reason}} ->
@@ -165,6 +260,87 @@ defmodule Cinema.Import.Run do
         end)
 
       {:hold, "needs_match", infos, "Some videos need to be matched by hand."}
+    end
+  end
+
+  defp matched_info(ctx, video, a) do
+    file_info(video, %{
+      "status" => "matched",
+      "tmdb_id" => title_of(a).tmdb_id,
+      "match" => describe(ctx, a),
+      "extra" => a[:extra]
+    })
+  end
+
+  defp describe(_ctx, %{extra: kind} = a) do
+    season = if a[:show] && a.season, do: " · season #{a.season}", else: ""
+    "#{title_name(title_of(a))} · #{Naming.extra_dir(kind)}: #{a.extra_title}#{season}"
+  end
+
+  defp describe(ctx, a), do: ctx.kind.describe(a)
+
+  defp owner_key(%Movie{} = movie), do: %{movie: movie}
+  defp owner_key(%Show{} = show), do: %{show: show}
+
+  defp title_of(a), do: a[:movie] || a[:show]
+
+  defp title_name(%Movie{title: title}), do: title
+  defp title_name(%Show{name: name}), do: name
+
+  defp split_extras(assigned) do
+    {main, extras} = Enum.split_with(assigned, fn {_, a} -> !a[:extra] end)
+    {main, Enum.map(extras, fn {v, a} -> Map.merge(v, %{extra_kind: a.extra, owner: a}) end)}
+  end
+
+  # ---- Subtitles without a known video ---------------------------------------
+
+  defp subtitles_settled(_ctx, _assigned, []), do: :ok
+
+  defp subtitles_settled(ctx, assigned, _ambiguous),
+    do:
+      {:hold, "needs_match", Enum.map(assigned, fn {v, a} -> matched_info(ctx, v, a) end),
+       "Some subtitles need to be paired with a video."}
+
+  # Unpaired subtitles are asked about along with whatever else the release
+  # is waiting for.
+  defp ask_about_subtitles({:hold, "needs_match", files, message}, [_ | _] = ambiguous),
+    do: {:hold, "needs_match", files ++ Enum.map(ambiguous, &subtitle_row/1), message}
+
+  defp ask_about_subtitles(result, _ambiguous), do: result
+
+  defp subtitle_row({sub, suggestions}) do
+    %{
+      "type" => "subtitle",
+      "path" => sub.rel,
+      "status" => "unpaired",
+      "language" => subtitle_language(sub),
+      "reason" => "Which video is this subtitle for?",
+      "suggestions" =>
+        Enum.map(suggestions, fn %{target: t, reason: reason} ->
+          %{"path" => t.rel, "label" => target_label(t), "reason" => reason}
+        end)
+    }
+  end
+
+  defp subtitle_language(sub),
+    do: (sub.rel |> Path.basename() |> Path.rootname() |> Release.subtitle_info()).language
+
+  defp target_label(%{main?: false, extra_kind: kind}), do: "Extra · #{Naming.extra_dir(kind)}"
+  defp target_label(%{main?: false}), do: "Extra"
+
+  defp target_label(%{guess: guess}) do
+    case guess do
+      %{season: s, episodes: [_ | _] = eps} when is_integer(s) ->
+        "S#{Naming.pad(s)}" <> Enum.map_join(eps, &"E#{Naming.pad(&1)}")
+
+      %{absolute: n} when is_integer(n) ->
+        "Episode #{n}"
+
+      %{title: title} when is_binary(title) ->
+        Enum.join(Enum.reject([title, guess.year], &is_nil/1), " ")
+
+      _ ->
+        "Video"
     end
   end
 
@@ -179,6 +355,164 @@ defmodule Cinema.Import.Run do
           {Map.put(video, :probe, nil), a}
       end
     end)
+  end
+
+  # ---- A release of subtitles alone --------------------------------------------
+
+  # Each subtitle joins a file already in the library: the one picked by
+  # hand, or the only file of the episode or movie its name points to.
+  defp import_subtitles(ctx, parts) do
+    results = Enum.map(parts.subtitle, &subtitle_owner(ctx, &1))
+
+    cond do
+      error = Enum.find(results, &match?({:error, _}, &1)) ->
+        error
+
+      Enum.all?(results, &match?({:ok, _, _}, &1)) ->
+        Enum.reduce(results, MapSet.new(), fn {:ok, sub, file}, taken ->
+          info =
+            sub
+            |> Map.fetch!(:rel)
+            |> Path.basename()
+            |> Path.rootname()
+            |> Release.subtitle_info()
+
+          place_subtitles(ctx, file, file.path, [{sub, file, info}], taken)
+        end)
+
+        Enum.each(parts.leftover, &FS.trash(&1.abs, ctx.inbox, trash_label(ctx)))
+        clean_up(ctx)
+
+        {:done,
+         %{
+           "titles" => [],
+           "videos" => 0,
+           "subtitles" => length(results),
+           "trashed" => length(parts.leftover)
+         }}
+
+      true ->
+        rows =
+          Enum.map(results, fn
+            {:ok, sub, file} ->
+              library_subtitle_row(sub, %{"status" => "matched", "match" => library_label(file)})
+
+            {:ask, row} ->
+              row
+          end)
+
+        {:hold, "needs_match", rows,
+         "Some subtitles need to be matched with a video in the library."}
+    end
+  end
+
+  defp subtitle_owner(ctx, sub) do
+    manual = Map.get(ctx.item.manual, sub.rel, %{})
+
+    case chosen_library_file(ctx, manual["file_id"]) do
+      %MediaFile{} = file -> {:ok, sub, file}
+      nil -> find_library_file(ctx, sub, manual)
+    end
+  end
+
+  defp chosen_library_file(_ctx, nil), do: nil
+
+  defp chosen_library_file(ctx, id) do
+    Repo.one(
+      from f in MediaFile,
+        where: f.id == ^id and f.library_id == ^ctx.library.id and not f.missing
+    )
+  end
+
+  defp find_library_file(ctx, sub, manual) do
+    video = %{rel: sub.rel, guess: Parse.guess(Path.split(sub.rel))}
+
+    with {:ok, m} <- ctx.kind.match(video, Map.drop(manual, ["file_id"])),
+         {:ok, title} <- ctx.kind.catalogue(ctx.library, m.tmdb_id) do
+      existing =
+        case ctx.kind.resolve(video, m, title) do
+          {:ok, a} -> ctx.kind.existing(a)
+          _ -> []
+        end
+
+      case existing do
+        [file] ->
+          {:ok, sub, file}
+
+        _ ->
+          {:ask,
+           library_subtitle_row(sub, %{
+             "status" => "unpaired",
+             "tmdb_id" => m.tmdb_id,
+             "guess" => guess_info(video.guess),
+             "reason" => "Which file in #{title_name(title)} is this subtitle for?",
+             "library" => library_suggestions(title, video.guess)
+           })}
+      end
+    else
+      {:unmatched, %{reason: reason, candidates: candidates}} ->
+        {:ask,
+         library_subtitle_row(sub, %{
+           "status" => "unmatched",
+           "guess" => guess_info(video.guess),
+           "reason" => reason,
+           "candidates" => Enum.map(candidates, &Map.from_struct/1)
+         })}
+
+      {:error, message} ->
+        {:error, message}
+    end
+  end
+
+  defp library_subtitle_row(sub, extra) do
+    Map.merge(
+      %{"type" => "subtitle", "path" => sub.rel, "language" => subtitle_language(sub)},
+      extra
+    )
+  end
+
+  # The title's files, the one the subtitle's name points to first.
+  defp library_suggestions(title, guess) do
+    from(f in MediaFile, where: not f.missing, preload: :episodes)
+    |> where_title(title)
+    |> Repo.all()
+    |> Enum.map(fn file ->
+      numbers = Enum.map(file.episodes, &{&1.season_number, &1.episode_number})
+
+      same? =
+        is_integer(guess.season) and
+          Enum.any?(guess.episodes, &({guess.season, &1} in numbers))
+
+      {{not same?, file.role == "extra", Enum.min(numbers, fn -> {0, 0} end), file.path},
+       %{
+         "file_id" => file.id,
+         "label" => library_label(file),
+         "path" => Path.basename(file.path),
+         "reason" => if(same?, do: "Same episode")
+       }}
+    end)
+    |> Enum.sort_by(&elem(&1, 0))
+    |> Enum.map(&elem(&1, 1))
+  end
+
+  defp where_title(query, %Movie{id: id}), do: where(query, [f], f.movie_id == ^id)
+  defp where_title(query, %Show{id: id}), do: where(query, [f], f.show_id == ^id)
+
+  defp library_label(%MediaFile{role: "extra"} = file),
+    do: "Extra · #{Naming.extra_dir(file.extra_kind)}: #{file.title}"
+
+  defp library_label(%MediaFile{} = file) do
+    file = Repo.preload(file, :episodes)
+
+    case Enum.sort_by(file.episodes, &{&1.season_number, &1.episode_number}) do
+      [] ->
+        Path.basename(Path.rootname(file.path))
+
+      [first | _] = episodes ->
+        "S#{Naming.pad(first.season_number)}" <>
+          Enum.map_join(episodes, &"E#{Naming.pad(&1.episode_number)}") <>
+          if(first.name, do: " " <> first.name, else: "")
+    end
   end
 
   # ---- Duplicates -----------------------------------------------------------
@@ -196,6 +530,7 @@ defmodule Cinema.Import.Run do
           Enum.map(with_existing, fn {v, a, existing} ->
             file_info(v, %{
               "status" => if(existing == [], do: "matched", else: "duplicate"),
+              "tmdb_id" => title_of(a).tmdb_id,
               "match" => ctx.kind.describe(a),
               "label" => describe_probe(v.probe),
               "existing" => Enum.map(existing, &existing_info/1)
@@ -212,7 +547,7 @@ defmodule Cinema.Import.Run do
          %{
            assigned: assigned,
            label_versions?: false,
-           replace: Enum.flat_map(with_existing, &elem(&1, 2))
+           replace: for({v, _a, existing} <- with_existing, existing != [], do: {v.rel, existing})
          }}
 
       {true, "keep_both"} ->
@@ -236,18 +571,17 @@ defmodule Cinema.Import.Run do
   # ---- Moving ---------------------------------------------------------------
 
   defp apply_plan(ctx, parts, plan, titles) do
-    Enum.each(plan.replace, &trash_library_file(ctx, &1))
-
-    {paired, unpaired} =
-      Release.pair_subtitles(parts.subtitle, Enum.map(plan.assigned, &elem(&1, 0)))
+    # A replaced file's subtitles stay and follow the new video.
+    carried = Enum.flat_map(plan.replace, &release_library_file(ctx, &1))
+    paired = plan.subtitles ++ carried
 
     with {:ok, placed, taken} <- place_videos(ctx, plan, paired),
-         {:ok, extras} <- place_extras(ctx, parts.extra, plan.assigned, taken) do
-      leftovers = parts.leftover ++ unpaired
+         {:ok, extras} <- place_extras(ctx, parts.extra ++ plan.owned, plan, paired, taken) do
+      leftovers = parts.leftover
       Enum.each(leftovers, &FS.trash(&1.abs, ctx.inbox, trash_label(ctx)))
       clean_up(ctx)
 
-      plan.assigned
+      (plan.assigned ++ Enum.map(plan.owned, &{&1, &1.owner}))
       |> Enum.flat_map(fn {_, a} -> List.wrap(a[:show]) end)
       |> Enum.uniq_by(& &1.id)
       |> Enum.each(&Store.touch_show/1)
@@ -300,7 +634,7 @@ defmodule Cinema.Import.Run do
             ctx,
             file,
             dest,
-            Enum.filter(paired, fn {_, v, _} -> v.rel == video.rel end),
+            subtitles_for(paired, video.rel),
             MapSet.put(taken, dest)
           )
 
@@ -321,26 +655,37 @@ defmodule Cinema.Import.Run do
   defp version_label(label, _video, n), do: "#{label} #{n}"
 
   # The first name from `name_for.(1)`, `name_for.(2)`… not on disk or planned.
-  defp unique(ctx, taken, name_for) do
+  # `own` is where the file already is, which counts as free.
+  defp unique(ctx, taken, name_for, own \\ nil) do
     Stream.iterate(1, &(&1 + 1))
     |> Stream.map(name_for)
-    |> Enum.find(
-      &(not MapSet.member?(taken, &1) and not File.exists?(Path.join(ctx.library_dir, &1)))
-    )
+    |> Enum.find(fn rel ->
+      abs = Path.join(ctx.library_dir, rel)
+      not MapSet.member?(taken, rel) and (abs == own or not File.exists?(abs))
+    end)
   end
 
+  # Subtitles from the release, or carried over from a replaced file (which
+  # are already in the library and may keep their place).
   defp place_subtitles(ctx, file, video_dest, subs, taken) do
     base = Path.rootname(video_dest)
 
-    Enum.reduce(subs, taken, fn {sub, _video, info}, taken ->
-      ext = String.downcase(Path.extname(sub.rel))
+    Enum.reduce(subs, taken, fn {sub, _target, info}, taken ->
+      ext = String.downcase(Path.extname(sub.abs))
 
       dest =
-        unique(ctx, taken, fn n ->
-          Naming.subtitle_file(base, ext, Keyword.new(Map.put(info, :n, if(n > 1, do: n))))
-        end)
+        unique(
+          ctx,
+          taken,
+          fn n ->
+            Naming.subtitle_file(base, ext, Keyword.new(Map.put(info, :n, if(n > 1, do: n))))
+          end,
+          sub.abs
+        )
 
-      case move(sub.abs, Path.join(ctx.library_dir, dest)) do
+      to = Path.join(ctx.library_dir, dest)
+
+      case if(to == sub.abs, do: :ok, else: move(sub.abs, to)) do
         :ok ->
           Repo.insert!(%SubtitleFile{
             file_id: file.id,
@@ -348,8 +693,8 @@ defmodule Cinema.Import.Run do
             language: info.language,
             forced: info.forced,
             sdh: info.sdh,
-            source: "release",
-            original_name: Path.basename(sub.rel)
+            source: sub[:source] || "release",
+            original_name: sub[:original_name] || Path.basename(sub.rel)
           })
 
           MapSet.put(taken, dest)
@@ -361,24 +706,27 @@ defmodule Cinema.Import.Run do
     end)
   end
 
-  # Extras go with the title of the main video they sit closest to.
-  defp place_extras(ctx, extras, assigned, taken) do
+  defp subtitles_for(paired, rel), do: Enum.filter(paired, fn {_, t, _} -> t.rel == rel end)
+
+  # Extras go with the title chosen for them, or else with the title of the
+  # main video they sit closest to.
+  defp place_extras(ctx, extras, plan, paired, taken) do
+    owners = plan.assigned ++ Enum.map(plan.owned, &{&1, &1.owner})
+
     Enum.reduce_while(extras, {:ok, 0, taken}, fn extra, {:ok, count, taken} ->
-      {_video, a} = Enum.max_by(assigned, fn {v, _} -> common_depth(v.rel, extra.rel) end)
-      title = a[:movie] || a[:show]
+      a = extra[:owner] || nearest_owner(owners, extra)
+      title = title_of(a)
+      season = if a[:show], do: if(extra[:owner], do: a.season, else: extra.guess.season)
 
-      dir =
-        Path.join(
-          ctx.kind.extras_dir(title, a[:show] && extra.guess.season),
-          Naming.extra_dir(extra.extra_kind)
-        )
+      name =
+        if extra[:owner], do: a.extra_title, else: Parse.extra_title(extra.rel, title_name(title))
 
-      name = Naming.sanitize(Path.rootname(Path.basename(extra.rel)))
+      dir = Path.join(ctx.kind.extras_dir(title, season), Naming.extra_dir(extra.extra_kind))
       ext = String.downcase(Path.extname(extra.rel))
 
       dest =
         unique(ctx, taken, fn n ->
-          Path.join(dir, name <> if(n > 1, do: " #{n}", else: "") <> ext)
+          Path.join(dir, Naming.extra_file(if(n > 1, do: "#{name} #{n}", else: name), ext))
         end)
 
       with :ok <- move(extra.abs, Path.join(ctx.library_dir, dest)) do
@@ -386,7 +734,7 @@ defmodule Cinema.Import.Run do
           role: "extra",
           movie_id: a[:movie] && a.movie.id,
           show_id: a[:show] && a.show.id,
-          season_number: a[:show] && extra.guess.season,
+          season_number: season,
           extra_kind: extra.extra_kind,
           title: name
         }
@@ -397,8 +745,18 @@ defmodule Cinema.Import.Run do
             _ -> nil
           end
 
-        insert_file(ctx, Map.put(extra, :probe, probe), dest, fields, [])
-        {:cont, {:ok, count + 1, MapSet.put(taken, dest)}}
+        file = insert_file(ctx, Map.put(extra, :probe, probe), dest, fields, [])
+
+        taken =
+          place_subtitles(
+            ctx,
+            file,
+            dest,
+            subtitles_for(paired, extra.rel),
+            MapSet.put(taken, dest)
+          )
+
+        {:cont, {:ok, count + 1, taken}}
       else
         error -> {:halt, error}
       end
@@ -407,6 +765,11 @@ defmodule Cinema.Import.Run do
       {:ok, count, _} -> {:ok, count}
       error -> error
     end
+  end
+
+  defp nearest_owner(owners, extra) do
+    {_video, a} = Enum.max_by(owners, fn {v, _} -> common_depth(v.rel, extra.rel) end)
+    a
   end
 
   defp common_depth(a, b) do
@@ -461,16 +824,26 @@ defmodule Cinema.Import.Run do
     file
   end
 
-  defp trash_library_file(ctx, %MediaFile{} = file) do
-    file = Repo.preload(file, :subtitles)
-
-    for path <- [file.path | Enum.map(file.subtitles, & &1.path)] do
-      abs = Path.join(ctx.library_dir, path)
+  # Replacing: the old video goes to the trash and its row is forgotten; its
+  # subtitles stay where they are and are returned to follow `video_rel`.
+  defp release_library_file(ctx, {video_rel, files}) do
+    Enum.flat_map(files, fn %MediaFile{} = file ->
+      file = Repo.preload(file, :subtitles)
+      abs = Path.join(ctx.library_dir, file.path)
       if File.exists?(abs), do: FS.trash(abs, ctx.library_dir, ctx.library.name)
-      FS.remove_empty_dirs(Path.dirname(abs), ctx.library_dir)
-    end
+      Repo.delete!(file)
 
-    Repo.delete!(file)
+      for sub <- file.subtitles,
+          sub_abs = Path.join(ctx.library_dir, sub.path),
+          File.exists?(sub_abs) do
+        {%{
+           abs: sub_abs,
+           rel: sub.path,
+           source: sub.source,
+           original_name: sub.original_name
+         }, %{rel: video_rel}, %{language: sub.language, forced: sub.forced, sdh: sub.sdh}}
+      end
+    end)
   end
 
   defp clean_up(ctx) do

@@ -105,9 +105,27 @@ defmodule Cinema.Import do
   Records the title (and for shows the season and episodes) chosen for a
   video, then tries the release again. `choice` has "tmdb_id" and, for
   shows, "season" and "episodes" (a list, or text like "3" or "3-4").
+
+  A video marked as an extra has "tmdb_id", "extra" (its kind), "title"
+  and, for shows, "season" (none: the whole show).
   """
   def choose(%Item{} = item, path, choice) do
     restart(item, %{manual: Map.put(item.manual, path, normalize_choice(choice))})
+  end
+
+  @doc """
+  Records the video a subtitle belongs to, then tries the release again:
+  `%{"video" => path}` for a video of the release, `%{"file_id" => id}` for
+  a file already in the library.
+  """
+  def choose_subtitle(%Item{} = item, path, %{"video" => video}) when is_binary(video),
+    do: restart(item, %{manual: Map.put(item.manual, path, %{"video" => video})})
+
+  def choose_subtitle(%Item{} = item, path, %{"file_id" => id}) do
+    case integer(id) do
+      nil -> {:error, :invalid}
+      id -> restart(item, %{manual: Map.put(item.manual, path, %{"file_id" => id})})
+    end
   end
 
   @doc "Uses one show for every video of a TV release not matched yet."
@@ -122,10 +140,24 @@ defmodule Cinema.Import do
     restart(item, %{manual: manual})
   end
 
+  @extra_kinds Cinema.Naming.extra_kinds() -- ["sample"]
+
+  @doc "The kinds a video can be marked as, when it's an extra."
+  def extra_kinds, do: @extra_kinds
+
   defp normalize_choice(choice) do
     choice
-    |> Map.take(~w(tmdb_id season episodes))
+    |> Map.take(~w(tmdb_id season episodes extra title))
     |> Enum.flat_map(fn
+      {"extra", kind} ->
+        if kind in @extra_kinds, do: [{"extra", kind}], else: []
+
+      {"title", title} ->
+        case Cinema.Naming.sanitize(to_string(title)) do
+          "" -> []
+          title -> [{"title", title}]
+        end
+
       {"episodes", value} ->
         case episodes(value) do
           [] -> []
@@ -163,6 +195,38 @@ defmodule Cinema.Import do
   end
 
   defp integer(_), do: nil
+
+  @doc """
+  The name of the title `tmdb_id` in `library`: from the catalogue, or else
+  from TMDB (stored responses first).
+  """
+  def title_name(%{kind: kind} = library, tmdb_id) do
+    schema = if kind == "shows", do: Cinema.Catalog.Show, else: Cinema.Catalog.Movie
+
+    case Repo.get_by(schema, library_id: library.id, tmdb_id: tmdb_id) do
+      %{name: name} when is_binary(name) -> name
+      %{title: title} when is_binary(title) -> title
+      nil -> stored_title_name(kind, tmdb_id)
+    end
+  end
+
+  defp stored_title_name("shows", id) do
+    case TMDB.tv(id) do
+      {:ok, d} -> Cinema.Naming.display_title(d["original_name"], d["name"])
+      _ -> nil
+    end
+  end
+
+  defp stored_title_name(_, id) do
+    case TMDB.movie(id) do
+      {:ok, d} -> Cinema.Naming.display_title(d["original_title"], d["title"])
+      _ -> nil
+    end
+  end
+
+  @doc "The catalogued show `tmdb_id` in `library`, if any."
+  def show(library, tmdb_id),
+    do: Repo.get_by(Cinema.Catalog.Show, library_id: library.id, tmdb_id: tmdb_id)
 
   @doc "For a release held as a duplicate: `replace`, `keep_both` or `discard`."
   def decide(%Item{status: "duplicate"} = item, decision)

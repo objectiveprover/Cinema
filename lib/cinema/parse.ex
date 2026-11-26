@@ -47,6 +47,58 @@ defmodule Cinema.Parse do
     combine(read(Path.rootname(file), :file), Enum.map(parents, &read(&1, :dir)))
   end
 
+  @doc """
+  A clean title for an extra from its file name: the name up to the release
+  noise, without the title it belongs to (`title_name`) in front, e.g.
+  `"The IT Crowd Extras 1 - Series 1 DVD-RIP x264.mkv"` →
+  `"Extras 1 - Series 1"`. Falls back to the plain file name.
+  """
+  @spec extra_title(String.t(), String.t() | nil) :: String.t()
+  def extra_title(file_name, title_name) do
+    stem = Path.rootname(Path.basename(file_name))
+    {_, untagged} = take_tmdb_tag(stem)
+    text = untagged |> strip_tags() |> separators()
+
+    cut =
+      case noise_marker(text) do
+        %{at: at} when at > 0 -> at
+        _ -> String.length(text)
+      end
+
+    text
+    |> String.slice(0, cut)
+    |> drop_leading_title(title_name)
+    |> String.replace(~r/^[\s\-_.]*(?:\(?(?:19|20)\d{2}\)?(?![\p{L}\p{N}]))?/u, "")
+    |> String.trim()
+    |> String.trim_trailing("-")
+    |> String.trim()
+    |> case do
+      "" -> stem
+      title -> title
+    end
+  end
+
+  defp drop_leading_title(text, title) when title in [nil, ""], do: text
+
+  defp drop_leading_title(text, title) do
+    words = fn s -> Regex.scan(~r/[\p{L}\p{N}]+/u, s, return: :index) end
+    lower = fn s, {start, len} -> s |> binary_part(start, len) |> String.downcase() end
+    title_words = title |> words.() |> Enum.map(&lower.(title, hd(&1)))
+    text_words = words.(text)
+
+    prefix? =
+      length(text_words) > length(title_words) and
+        text_words |> Enum.take(length(title_words)) |> Enum.map(&lower.(text, hd(&1))) ==
+          title_words
+
+    if prefix? and title_words != [] do
+      [{start, len}] = Enum.at(text_words, length(title_words) - 1)
+      binary_part(text, start + len, byte_size(text) - start - len)
+    else
+      text
+    end
+  end
+
   # ---- One segment --------------------------------------------------------
 
   @extra_dirs %{

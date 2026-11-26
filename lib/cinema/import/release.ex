@@ -86,45 +86,137 @@ defmodule Cinema.Import.Release do
         Regex.match?(~r/(^|[\s._-])sample([\s._-]|$)/i, Path.rootname(name))
 
   @doc """
-  The video each subtitle belongs to: one whose name it starts with, or
-  whose episode code it has; otherwise, the only video of the release.
-  Returns `{paired, unpaired}`, paired as `{subtitle, video, language info}`.
+  The video each subtitle belongs to. `targets` are the release's videos
+  and extras (each with `:rel`, `:guess` and `:main?`); `chosen` maps a
+  subtitle's path to the target path picked by hand.
+
+  A subtitle goes with, in order: the target picked by hand; the target
+  whose name it starts with (the longest such name); the target named like
+  its folder (`Subs/<video>/2_English.srt`); the only target with the same
+  season and episode; the only main video. Anything else is ambiguous and
+  comes back with every target as a suggestion, best first, so the user can
+  pick one. Nothing is ever left out.
+
+  Returns `{paired, ambiguous}`: paired as `{subtitle, target, language
+  info}`, ambiguous as `{subtitle, suggestions}`.
   """
-  def pair_subtitles(subtitles, videos) do
-    Enum.reduce(subtitles, {[], []}, fn sub, {paired, unpaired} ->
-      case owner(sub, videos) do
-        nil -> {paired, [sub | unpaired]}
-        {video, rest} -> {[{sub, video, subtitle_info(rest)} | paired], unpaired}
+  def pair_subtitles(subtitles, targets, chosen \\ %{}) do
+    subtitles
+    |> Enum.map(fn sub ->
+      case owner(sub, targets, chosen) do
+        {target, rest} -> {:paired, {sub, target, subtitle_info(rest)}}
+        nil -> {:ambiguous, {sub, suggestions(sub, targets)}}
       end
     end)
-    |> then(fn {p, u} -> {Enum.reverse(p), Enum.reverse(u)} end)
+    |> Enum.split_with(&match?({:paired, _}, &1))
+    |> then(fn {p, a} -> {Enum.map(p, &elem(&1, 1)), Enum.map(a, &elem(&1, 1))} end)
   end
 
-  defp owner(sub, videos) do
-    sub_stem = sub.rel |> Path.basename() |> Path.rootname()
+  defp owner(sub, targets, chosen) do
+    sub_stem = stem(sub.rel)
 
-    by_name =
-      Enum.find_value(videos, fn v ->
-        stem = v.rel |> Path.basename() |> Path.rootname()
-        if String.starts_with?(sub_stem, stem), do: {v, String.replace_prefix(sub_stem, stem, "")}
-      end)
-
-    by_code =
-      Enum.find_value(videos, fn v ->
-        code = episode_code(v.guess)
-        if code && String.contains?(String.downcase(sub_stem), code), do: {v, sub_stem}
-      end)
-
-    by_name || by_code || only(videos, sub_stem)
+    Enum.find_value([:chosen, :name, :folder, :episode, :only], fn rule ->
+      rule(rule, sub, sub_stem, targets, chosen)
+    end)
   end
 
-  defp only([video], rest), do: {video, rest}
-  defp only(_, _), do: nil
+  defp rule(:chosen, sub, sub_stem, targets, chosen) do
+    with rel when is_binary(rel) <- chosen[sub.rel],
+         %{} = target <- Enum.find(targets, &(&1.rel == rel)),
+         do: {target, rest_after(sub_stem, stem(target.rel))}
+  end
 
-  defp episode_code(%{season: s, episodes: [e | _]}) when is_integer(s),
-    do: "s#{Cinema.Naming.pad(s)}e#{Cinema.Naming.pad(e)}"
+  defp rule(:name, _sub, sub_stem, targets, _chosen) do
+    targets
+    |> Enum.filter(&String.starts_with?(String.downcase(sub_stem), String.downcase(stem(&1.rel))))
+    |> Enum.max_by(&String.length(stem(&1.rel)), fn -> nil end)
+    |> case do
+      nil -> nil
+      target -> {target, rest_after(sub_stem, stem(target.rel))}
+    end
+  end
 
-  defp episode_code(_), do: nil
+  defp rule(:folder, sub, sub_stem, targets, _chosen) do
+    folder = sub.rel |> Path.dirname() |> Path.basename() |> String.downcase()
+
+    case Enum.filter(targets, &(String.downcase(stem(&1.rel)) == folder)) do
+      [target] -> {target, sub_stem}
+      _ -> nil
+    end
+  end
+
+  defp rule(:episode, sub, sub_stem, targets, _chosen) do
+    case Enum.filter(targets, &same_episode?(sub_guess(sub), &1.guess)) do
+      [target] -> {target, sub_stem}
+      _ -> nil
+    end
+  end
+
+  defp rule(:only, _sub, sub_stem, targets, _chosen) do
+    case Enum.filter(targets, & &1.main?) do
+      [target] -> {target, sub_stem}
+      _ -> nil
+    end
+  end
+
+  # What follows the video's name in the subtitle's (`.en.forced`), or the
+  # whole name when it isn't named after the video.
+  defp rest_after(sub_stem, target_stem) do
+    if String.starts_with?(String.downcase(sub_stem), String.downcase(target_stem)),
+      do: String.slice(sub_stem, String.length(target_stem)..-1//1),
+      else: sub_stem
+  end
+
+  defp stem(rel), do: rel |> Path.basename() |> Path.rootname()
+
+  defp sub_guess(sub), do: Parse.guess(Path.split(sub.rel))
+
+  defp same_episode?(%{season: s, episodes: [_ | _] = a}, %{season: s, episodes: [_ | _] = b})
+       when is_integer(s),
+       do: not MapSet.disjoint?(MapSet.new(a), MapSet.new(b))
+
+  defp same_episode?(_, _), do: false
+
+  @doc """
+  Every target ranked for a subtitle, with the reason it's suggested:
+  `[%{target: t, reason: text | nil}]`.
+  """
+  def suggestions(sub, targets) do
+    guess = sub_guess(sub)
+    sub_stem = String.downcase(stem(sub.rel))
+    folder = sub.rel |> Path.dirname() |> Path.basename() |> String.downcase()
+
+    targets
+    |> Enum.map(fn t ->
+      t_stem = String.downcase(stem(t.rel))
+      prefix = common_prefix(sub_stem, t_stem)
+
+      signals = [
+        {same_episode?(guess, t.guess), 1000, "Same episode"},
+        {folder == t_stem, 800, "In a folder named after it"},
+        {prefix >= 4, 10 * prefix, "Similar name"},
+        {same_season?(guess, t.guess), 100, "Same season"},
+        {Path.dirname(sub.rel) == Path.dirname(t.rel), 50, "Same folder"},
+        {t.main?, 1, nil}
+      ]
+
+      hits = Enum.filter(signals, &elem(&1, 0))
+      score = hits |> Enum.map(&elem(&1, 1)) |> Enum.sum()
+      reason = Enum.find_value(hits, &elem(&1, 2))
+      {score, %{target: t, reason: reason}}
+    end)
+    |> Enum.sort_by(fn {score, s} -> {-score, s.target.rel} end)
+    |> Enum.map(&elem(&1, 1))
+  end
+
+  defp same_season?(%{season: s}, %{season: s}) when is_integer(s), do: true
+  defp same_season?(_, _), do: false
+
+  defp common_prefix(a, b) do
+    Enum.zip(String.graphemes(a), String.graphemes(b))
+    |> Enum.take_while(fn {x, y} -> x == y end)
+    |> length()
+  end
 
   @doc "Language and flags from what follows the video's name: `.en.forced`, `2_English`, `.eng.sdh`."
   def subtitle_info(rest) do

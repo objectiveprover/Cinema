@@ -28,6 +28,14 @@ defmodule Cinema.Naming do
 
   def extra_kinds, do: Map.keys(@extra_dirs)
 
+  @doc "An extra's file inside its kind's folder: `Title.ext`."
+  def extra_file(title, ext) do
+    case sanitize(to_string(title)) do
+      "" -> fit("Extra", ext)
+      name -> fit(name, ext)
+    end
+  end
+
   @doc """
   The title to show and to name files with: the original title when it's
   written in Latin script, otherwise the (English) title.

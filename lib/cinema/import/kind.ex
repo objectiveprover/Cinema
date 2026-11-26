@@ -27,9 +27,24 @@ defmodule Cinema.Import.Kind do
   @callback catalogue(Library.t(), tmdb_id :: integer, opts :: keyword) ::
               {:ok, title :: struct} | {:error, String.t()}
 
-  @doc "Settles what exactly the video is, once the title is catalogued."
+  @doc """
+  Settles what exactly the video is, once the title is catalogued.
+  `{:not_listed, season, reason}` says the catalogue lacks the episode, so
+  asking the API again (`refresh_seasons/2`) may find it.
+  """
   @callback resolve(video, match :: map, title :: struct) ::
-              {:ok, assignment :: map} | {:unmatched, String.t()}
+              {:ok, assignment :: map}
+              | {:unmatched, String.t()}
+              | {:not_listed, season :: integer, String.t()}
+
+  @doc """
+  Asks the API again for the title and these seasons, replacing what's
+  stored and catalogued; returns the updated title.
+  """
+  @callback refresh_seasons(title :: struct, seasons :: [integer]) ::
+              {:ok, title :: struct} | {:error, String.t()}
+
+  @optional_callbacks refresh_seasons: 2
 
   @doc "Files already in the library for the same thing (duplicates)."
   @callback existing(assignment :: map) :: [Cinema.Catalog.MediaFile.t()]

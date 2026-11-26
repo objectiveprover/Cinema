@@ -18,6 +18,10 @@ defmodule Cinema.ImportTest do
     :ok
   end
 
+  @srt "1\n00:00:01,000 --> 00:00:02,000\nHi\n"
+
+  defp file_row(item, path), do: Enum.find(item.files, &(&1["path"] == path))
+
   defp tmdb_requests do
     receive do
       {:tmdb_request, path, _} -> [path | tmdb_requests()]
@@ -47,7 +51,7 @@ defmodule Cinema.ImportTest do
                "Heat (1995) {tmdb-949}/Heat (1995).en.srt",
                "Heat (1995) {tmdb-949}/Heat (1995).es.forced.srt",
                "Heat (1995) {tmdb-949}/Heat (1995).mkv",
-               "Heat (1995) {tmdb-949}/Other/heat-sample.mkv"
+               "Heat (1995) {tmdb-949}/Other/sample.mkv"
              ]
 
       refute File.exists?(
@@ -146,8 +150,17 @@ defmodule Cinema.ImportTest do
       drop("TV Shows", [{"Dark.S01E09.mkv", :video}])
       item = import!("TV Shows", "Dark.S01E09.mkv")
       assert item.status == "needs_match"
-      assert [%{"status" => "unmatched", "reason" => reason}] = item.files
+
+      assert [%{"status" => "unmatched", "reason" => reason, "not_listed" => true}] =
+               item.files
+
       assert reason =~ "S01E09"
+
+      # Trying again asks TMDB again, for the show and just that season.
+      _ = tmdb_requests()
+      {:ok, item} = Import.retry(Import.get!(item.id))
+      assert %{status: "needs_match"} = Run.run(item)
+      assert Enum.sort(tmdb_requests()) == ["/3/tv/70523", "/3/tv/70523/season/1"]
 
       item = Import.get!(item.id)
 
@@ -161,6 +174,229 @@ defmodule Cinema.ImportTest do
       assert %{status: "done"} = Run.run(item)
       assert [path] = library_files("TV Shows")
       assert path =~ "S01E03"
+    end
+  end
+
+  describe "episodes the stored data doesn't list" do
+    test "make Cinema ask TMDB again, once per show, and import" do
+      imported!("TV Shows", "Dark.S01E01.mkv")
+      _ = tmdb_requests()
+
+      shows = Cinema.FakeTMDB.shows()
+      Process.put(:fake_tmdb_shows, put_in(shows, [70_523, "seasons", 3], 2))
+
+      drop("TV Shows", [
+        {"Dark.S03.1080p/Dark.S03E01.1080p.mkv", :video},
+        {"Dark.S03.1080p/Dark.S03E02.1080p.mkv", :video}
+      ])
+
+      item = import!("TV Shows", "Dark.S03.1080p")
+      assert item.status == "done", inspect(Map.take(item, [:status, :message, :files]))
+      assert Enum.sort(tmdb_requests()) == ["/3/tv/70523", "/3/tv/70523/season/3"]
+
+      assert "Dark (2017) {tmdb-70523}/Season 03/Dark (2017) - S03E01 - Title 3x1.mkv" in library_files(
+               "TV Shows"
+             )
+    end
+
+    test "what TMDB answers replaces the catalogue; episodes with files stay" do
+      imported!("TV Shows", "Dark.S01E01.mkv")
+      show = Repo.get_by!(Show, tmdb_id: 70_523)
+
+      shows = Cinema.FakeTMDB.shows()
+      Process.put(:fake_tmdb_shows, put_in(shows, [70_523, "seasons", 1], 0))
+
+      assert {:ok, _} = Cinema.Import.Shows.refresh_seasons(show, [1])
+
+      numbers =
+        Repo.all(
+          from e in Cinema.Catalog.Episode,
+            where: e.show_id == ^show.id and e.season_number == 1,
+            select: e.episode_number
+        )
+
+      assert numbers == [1]
+    end
+  end
+
+  describe "marking a video as an extra" do
+    test "a bonus video in a season folder joins that season's extras, with its subtitle" do
+      drop("TV Shows", [
+        {"Dark (2017)/Season 1/Dark.S01E01.mkv", :video},
+        {"Dark (2017)/Season 1/Dark Extras 1 - Series 1 DVD-RIP x264 S4L.mkv", :video},
+        {"Dark (2017)/Season 1/Dark Extras 1 - Series 1 DVD-RIP x264 S4L.en.srt", @srt}
+      ])
+
+      item = import!("TV Shows", "Dark (2017)")
+      assert item.status == "needs_match"
+
+      path = "Dark (2017)/Season 1/Dark Extras 1 - Series 1 DVD-RIP x264 S4L.mkv"
+      assert %{"status" => "unmatched", "tmdb_id" => 70_523} = file_row(item, path)
+
+      {:ok, item} =
+        Import.choose(Import.get!(item.id), path, %{
+          "tmdb_id" => "70523",
+          "extra" => "other",
+          "title" => "Extras 1 - Series 1",
+          "season" => "1"
+        })
+
+      item = Run.run(item)
+      assert item.status == "done", inspect(Map.take(item, [:status, :message, :files]))
+
+      assert library_files("TV Shows") == [
+               "Dark (2017) {tmdb-70523}/Season 01/Dark (2017) - S01E01 - Title 1x1.mkv",
+               "Dark (2017) {tmdb-70523}/Season 01/Other/Extras 1 - Series 1.en.srt",
+               "Dark (2017) {tmdb-70523}/Season 01/Other/Extras 1 - Series 1.mkv"
+             ]
+
+      extra = Repo.get_by!(MediaFile, role: "extra")
+      assert %{season_number: 1, extra_kind: "other", title: "Extras 1 - Series 1"} = extra
+      assert [%{language: "en"}] = Repo.all(from s in SubtitleFile, where: s.file_id == ^extra.id)
+    end
+
+    test "Season 0 is Season 00, even when the release is only the extra" do
+      drop("TV Shows", [{"Dark (2017)/Season 0/Beyond the Book - Season Two.mkv", :video}])
+      item = import!("TV Shows", "Dark (2017)")
+      assert item.status == "needs_match"
+
+      {:ok, item} =
+        Import.choose(
+          Import.get!(item.id),
+          "Dark (2017)/Season 0/Beyond the Book - Season Two.mkv",
+          %{
+            "tmdb_id" => 70_523,
+            "extra" => "featurette",
+            "title" => "Beyond the Book: Season Two",
+            "season" => "0"
+          }
+        )
+
+      assert %{status: "done"} = Run.run(item)
+
+      assert library_files("TV Shows") == [
+               "Dark (2017) {tmdb-70523}/Season 00/Featurettes/Beyond the Book - Season Two.mkv"
+             ]
+    end
+
+    test "an unknown kind isn't stored as a choice" do
+      drop("Movies", [{"Heat.mkv", :video}])
+      item = import!("Movies", "Heat.mkv")
+
+      {:ok, item} =
+        Import.choose(Import.get!(item.id), "Heat.mkv", %{"tmdb_id" => 949, "extra" => "bogus"})
+
+      assert item.manual["Heat.mkv"] == %{"tmdb_id" => 949}
+    end
+  end
+
+  describe "subtitles" do
+    test "pair by folder (Subs/<video>/), numbered when a language repeats" do
+      drop("TV Shows", [
+        {"Dark.S01.1080p/Dark.S01E01.1080p.mkv", :video},
+        {"Dark.S01.1080p/Dark.S01E02.1080p.mkv", :video},
+        {"Dark.S01.1080p/Subs/Dark.S01E01.1080p/2_English.srt", @srt},
+        {"Dark.S01.1080p/Subs/Dark.S01E01.1080p/3_English.srt", @srt},
+        {"Dark.S01.1080p/Subs/Dark.S01E02.1080p/2_English.srt", @srt},
+        {"Dark.S01.1080p/Subs/dark 1x02 spanish.srt", @srt}
+      ])
+
+      item = import!("TV Shows", "Dark.S01.1080p")
+      assert item.status == "done", inspect(Map.take(item, [:status, :message, :files]))
+
+      assert library_files("TV Shows") == [
+               "Dark (2017) {tmdb-70523}/Season 01/Dark (2017) - S01E01 - Title 1x1.en.2.srt",
+               "Dark (2017) {tmdb-70523}/Season 01/Dark (2017) - S01E01 - Title 1x1.en.srt",
+               "Dark (2017) {tmdb-70523}/Season 01/Dark (2017) - S01E01 - Title 1x1.mkv",
+               "Dark (2017) {tmdb-70523}/Season 01/Dark (2017) - S01E02.en.srt",
+               "Dark (2017) {tmdb-70523}/Season 01/Dark (2017) - S01E02.es.srt",
+               "Dark (2017) {tmdb-70523}/Season 01/Dark (2017) - S01E02.mkv"
+             ]
+
+      assert trash_files() == []
+    end
+
+    test "one that can't be told is asked about, never thrown away" do
+      drop("TV Shows", [
+        {"Dark.S01.pack/Dark.S01E01.mkv", :video},
+        {"Dark.S01.pack/Dark.S01E02.mkv", :video},
+        {"Dark.S01.pack/English.srt", @srt},
+        {"Dark.S01.pack/notes.nfo", "x"}
+      ])
+
+      item = import!("TV Shows", "Dark.S01.pack")
+      assert item.status == "needs_match"
+
+      assert %{
+               "type" => "subtitle",
+               "status" => "unpaired",
+               "language" => "en",
+               "suggestions" => s
+             } =
+               file_row(item, "Dark.S01.pack/English.srt")
+
+      assert s |> Enum.map(& &1["path"]) |> Enum.sort() ==
+               ["Dark.S01.pack/Dark.S01E01.mkv", "Dark.S01.pack/Dark.S01E02.mkv"]
+
+      assert library_files("TV Shows") == []
+
+      {:ok, item} =
+        Import.choose_subtitle(Import.get!(item.id), "Dark.S01.pack/English.srt", %{
+          "video" => "Dark.S01.pack/Dark.S01E02.mkv"
+        })
+
+      assert %{status: "done"} = Run.run(item)
+
+      assert "Dark (2017) {tmdb-70523}/Season 01/Dark (2017) - S01E02.en.srt" in library_files(
+               "TV Shows"
+             )
+
+      assert trash_files() == ["notes.nfo"]
+    end
+
+    test "the same episode's code pairs them, ranking it first when asked" do
+      drop("TV Shows", [
+        {"Dark.S01.pack/Dark.S01E01.mkv", :video},
+        {"Dark.S01.pack/Dark.S01E02.mkv", :video},
+        {"Dark.S01.pack/Dark.S01E01.mkv.extra", "x"},
+        {"Dark.S01.pack/Subtitles/E02/S01E02.English.srt", @srt}
+      ])
+
+      assert %{status: "done"} = import!("TV Shows", "Dark.S01.pack")
+
+      assert "Dark (2017) {tmdb-70523}/Season 01/Dark (2017) - S01E02.en.srt" in library_files(
+               "TV Shows"
+             )
+    end
+
+    test "a release of subtitles alone joins the episode's file in the library" do
+      imported!("TV Shows", "Dark.S01E01.mkv")
+      drop("TV Shows", [{"Dark.S01E01.WEB.en.srt", @srt}])
+
+      assert %{status: "done"} = import!("TV Shows", "Dark.S01E01.WEB.en.srt")
+
+      assert library_files("TV Shows") == [
+               "Dark (2017) {tmdb-70523}/Season 01/Dark (2017) - S01E01 - Title 1x1.en.srt",
+               "Dark (2017) {tmdb-70523}/Season 01/Dark (2017) - S01E01 - Title 1x1.mkv"
+             ]
+    end
+
+    test "a lone subtitle that points nowhere lists the show's files to pick from" do
+      imported!("TV Shows", "Dark.S01E01.mkv")
+      drop("TV Shows", [{"Dark.S01E05.en.srt", @srt}])
+
+      item = import!("TV Shows", "Dark.S01E05.en.srt")
+      assert item.status == "needs_match"
+      assert [%{"status" => "unpaired", "library" => [%{"file_id" => id}]}] = item.files
+
+      {:ok, item} =
+        Import.choose_subtitle(Import.get!(item.id), "Dark.S01E05.en.srt", %{"file_id" => "#{id}"})
+
+      assert %{status: "done"} = Run.run(item)
+
+      assert "Dark (2017) {tmdb-70523}/Season 01/Dark (2017) - S01E01 - Title 1x1.en.srt" in library_files(
+               "TV Shows"
+             )
     end
   end
 
@@ -238,6 +474,31 @@ defmodule Cinema.ImportTest do
       assert library_files("Movies") == ["Heat (1995) {tmdb-949}/Heat (1995).mkv"]
       assert trash_files() == ["Heat (1995).mkv"]
       assert [%{width: 1920}] = Repo.all(from f in MediaFile, where: f.role == "movie")
+    end
+
+    test "replace: the old file's subtitles follow the new one" do
+      drop("Movies", [
+        {"Alien (1979)/Alien.1979.mkv", :video},
+        {"Alien (1979)/Alien.1979.en.srt", @srt}
+      ])
+
+      %{status: "done"} = import!("Movies", "Alien (1979)")
+      drop("Movies", [{"Alien.1979.2160p.mkv", :hd}])
+      item = import!("Movies", "Alien.1979.2160p.mkv")
+      {:ok, item} = Import.decide(Import.get!(item.id), "replace")
+      assert %{status: "done"} = Run.run(item)
+
+      assert library_files("Movies") |> Enum.filter(&String.starts_with?(&1, "Alien")) == [
+               "Alien (1979) {tmdb-348}/Alien (1979).en.srt",
+               "Alien (1979) {tmdb-348}/Alien (1979).mkv"
+             ]
+
+      new = Repo.get_by!(MediaFile, role: "movie", width: 1920)
+
+      assert [%{language: "en", original_name: "Alien.1979.en.srt"}] =
+               Repo.all(from s in SubtitleFile, where: s.file_id == ^new.id)
+
+      refute Enum.any?(trash_files(), &String.ends_with?(&1, ".srt"))
     end
 
     test "discard: the new release goes to the trash", %{item: item} do
