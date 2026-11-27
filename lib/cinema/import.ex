@@ -5,7 +5,7 @@ defmodule Cinema.Import do
   The work itself is `Cinema.Import.Run`, run by `Cinema.Import.Job`.
   """
   import Ecto.Query
-  alias Cinema.{Match, Repo, TMDB}
+  alias Cinema.{Catalog, Match, Repo, TMDB}
   alias Cinema.Catalog.{SeasonSource, ShowKind}
   alias Cinema.Import.{Item, Job}
 
@@ -27,16 +27,32 @@ defmodule Cinema.Import do
         from i in Item, where: i.status in @active, order_by: i.inserted_at, preload: :library
       )
 
-  @doc "Finished imports, newest first."
+  @doc """
+  Finished imports, newest first, each as `{item, titles}`: the movies and
+  shows it went into that are still in the catalog.
+  """
   def recent(limit \\ 30) do
-    Repo.all(
-      from i in Item,
-        where: i.status in ~w(done discarded),
-        order_by: [desc: i.updated_at, desc: i.id],
-        limit: ^limit,
-        preload: :library
+    items =
+      Repo.all(
+        from i in Item,
+          where: i.status in ~w(done discarded),
+          order_by: [desc: i.updated_at, desc: i.id],
+          limit: ^limit,
+          preload: :library
+      )
+
+    titles = items |> Enum.flat_map(&title_refs/1) |> Catalog.by_refs()
+
+    Enum.map(
+      items,
+      &{&1, &1 |> title_refs() |> Enum.flat_map(fn ref -> List.wrap(titles[ref]) end)}
     )
   end
+
+  defp title_refs(%Item{result: %{"titles" => titles}}),
+    do: for(%{"type" => type, "id" => id} <- titles, uniq: true, do: {type, id})
+
+  defp title_refs(_), do: []
 
   @doc """
   Queues the release `name` in `library`'s inbox, which has the files

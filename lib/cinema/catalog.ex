@@ -49,6 +49,20 @@ defmodule Cinema.Catalog do
   def count(library), do: library |> base() |> Repo.aggregate(:count)
 
   @doc """
+  The movies and shows named by `refs` (`{"movie" | "show", id}`), keyed by
+  ref. Refs to titles that no longer exist are left out.
+  """
+  def by_refs(refs) do
+    ids = fn type -> for {^type, id} <- refs, uniq: true, do: id end
+
+    Enum.concat(
+      Repo.all(from m in Movie, where: m.id in ^ids.("movie"), select: {{"movie", m.id}, m}),
+      Repo.all(from s in Show, where: s.id in ^ids.("show"), select: {{"show", s.id}, s})
+    )
+    |> Map.new()
+  end
+
+  @doc """
   The titles of a library, filtered and sorted. Options (all optional):
   `sort` ("title", "year", "added"), `genre`, `q` (search), `unwatched`.
   """

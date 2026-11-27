@@ -6,7 +6,7 @@ defmodule CinemaWeb.ConfigLive do
   use CinemaWeb, :live_view
 
   alias Cinema.{Catalog, Config, Import, Libraries, Paths, Settings, Trash}
-  alias Cinema.Catalog.{Show, ShowKind}
+  alias Cinema.Catalog.{Movie, Show, ShowKind}
   alias Cinema.Import.Attention
   alias Cinema.Libraries.Library
 
@@ -700,8 +700,11 @@ defmodule CinemaWeb.ConfigLive do
       <h2 class="head section__head">Recent</h2>
       <p :if={@recent == []} class="muted">No imports yet.</p>
       <ul class="rows">
-        <li :for={item <- @recent}>
-          <span class="video__path">{item.inbox_path}</span>
+        <li :for={{item, titles} <- @recent}>
+          <span :if={titles == []} class="video__path">{item.inbox_path}</span>
+          <span :if={titles != []}>
+            <.title_link :for={{title, i} <- Enum.with_index(titles)} title={title} first={i == 0} />
+          </span>
           <span class="small muted">
             {item.library.name} · {summary(item)} ·
             <time class="num">{Calendar.strftime(item.updated_at, "%Y-%m-%d %H:%M")}</time>
@@ -711,6 +714,25 @@ defmodule CinemaWeb.ConfigLive do
     </section>
     """
   end
+
+  attr :title, :any, required: true
+  attr :first, :boolean, default: true
+
+  # A title an import went into, linking to its page (the player).
+  defp title_link(assigns) do
+    ~H"""
+    <span :if={!@first}>, </span><.link navigate={title_path(@title)}>{title_name(@title)}</.link>
+    """
+  end
+
+  defp title_path(%Movie{id: id}), do: ~p"/movies/#{id}"
+  defp title_path(%Show{id: id}), do: ~p"/shows/#{id}"
+
+  defp title_name(%Movie{title: name, year: year}), do: with_year(name, year)
+  defp title_name(%Show{name: name, year: year}), do: with_year(name, year)
+
+  defp with_year(name, nil), do: name
+  defp with_year(name, year), do: "#{name} (#{year})"
 
   attr :series, :map, required: true
   attr :results, :list, default: nil

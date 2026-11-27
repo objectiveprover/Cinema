@@ -116,6 +116,20 @@ defmodule CinemaWeb.ConfigLiveTest do
              Import.get!(item.id)
   end
 
+  test "recent imports are listed by title, linking to its page", %{conn: conn} do
+    ensure_clips()
+    fresh_media()
+    imported!("Movies", "Alien.1979.mkv")
+    imported!("TV Shows", "Dark.S01E01.mkv")
+    alien = Repo.get_by!(Cinema.Catalog.Movie, tmdb_id: 348)
+    dark = Repo.get_by!(Cinema.Catalog.Show, tmdb_id: 70_523)
+
+    {:ok, view, html} = live(conn, ~p"/config/import")
+    assert has_element?(view, ~s(a[href="/movies/#{alien.id}"]), "Alien (1979)")
+    assert has_element?(view, ~s(a[href="/shows/#{dark.id}"]), "Dark (2017)")
+    refute html =~ "Alien.1979.mkv"
+  end
+
   test "settings are saved", %{conn: conn} do
     {:ok, view, _} = live(conn, ~p"/config/settings")
     html = view |> form("#settings", settings: %{trash_days: "9"}) |> render_submit()
