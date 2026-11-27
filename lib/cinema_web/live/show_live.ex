@@ -2,13 +2,14 @@ defmodule CinemaWeb.ShowLive do
   @moduledoc """
   A show, opened on an episode: the player on a black band, the episode,
   the show, and every episode of every season (those without a file
-  greyed out). `/shows/:id` opens the episode to watch next.
+  greyed out). `/shows/:id` opens the episode to watch next. `?extra=<id>`
+  plays one of the show's extras instead (without recording progress).
   """
   use CinemaWeb, :live_view
 
   alias Cinema.{Catalog, Progress}
   alias Cinema.Catalog.{Manage, ShowKind}
-  import CinemaWeb.MovieLive, only: [cell: 1, extra_label: 1]
+  import CinemaWeb.MovieLive, only: [cell: 1, extra_label: 1, extra_link: 1]
 
   @impl true
   def mount(%{"id" => id}, _session, socket) do
@@ -26,7 +27,11 @@ defmodule CinemaWeb.ShowLive do
                page_title: show.name,
                editing: nil,
                fixing: false,
-               subtitling: false
+               subtitling: false,
+               episode: nil,
+               file: nil,
+               extra: nil,
+               playing: nil
              )
              |> subscribe()
              |> load()}
@@ -68,56 +73,96 @@ defmodule CinemaWeb.ShowLive do
           progress: Progress.for_items("episode", ids),
           extras: Catalog.show_extras(show)
         )
+        |> leave_missing_extra()
     end
   end
+
+  # The extra being played was removed: back to the episode.
+  defp leave_missing_extra(%{assigns: %{extra: %{id: id}, extras: extras}} = socket) do
+    if Enum.any?(extras, &(&1.id == id)),
+      do: socket,
+      else:
+        push_patch(socket, to: here(socket.assigns.show, socket.assigns.episode), replace: true)
+  end
+
+  defp leave_missing_extra(socket), do: socket
 
   @impl true
   def handle_params(%{"season" => s, "episode" => e} = params, _url, socket) do
     with {s, ""} <- Integer.parse(s),
          {e, ""} <- Integer.parse(e),
-         {episode, file} <- find(socket.assigns.seasons, s, e) do
-      previous = socket.assigns[:episode]
-
-      socket =
-        socket
-        |> cancel_countdown()
-        |> assign(
-          episode: episode,
-          file: file,
-          page_title: "#{socket.assigns.show.name} #{code(s, [e])}"
-        )
-        |> assign(src: stream_src(file), start: start_at(socket.assigns.progress[episode.id]))
-
-      # The player loads its first episode itself; later ones are sent to it.
-      socket =
-        if connected?(socket) and previous != nil and previous.id != episode.id,
-          do:
-            push_event(socket, "player:load", %{
-              src: socket.assigns.src,
-              start: socket.assigns.start,
-              item: "episode:#{episode.id}",
-              autoplay: params["autoplay"] == "1"
-            }),
-          else: socket
-
-      {:noreply, socket}
+         {episode, file} <- find(socket.assigns.seasons, s, e),
+         {:ok, extra} <- find_extra(socket.assigns.extras, params["extra"]) do
+      {:noreply,
+       socket
+       |> cancel_countdown()
+       |> assign(
+         episode: episode,
+         file: file,
+         page_title: "#{socket.assigns.show.name} #{code(s, [e])}"
+       )
+       |> play(extra, params["autoplay"] == "1")}
     else
       _ -> {:noreply, push_patch(socket, to: ~p"/shows/#{socket.assigns.show.id}", replace: true)}
     end
   end
 
-  def handle_params(_params, _url, socket) do
-    case Progress.next_episode(socket.assigns.show) do
-      nil ->
-        {:noreply, assign(socket, episode: nil, file: nil, src: nil, start: 0.0, countdown: nil)}
+  def handle_params(params, _url, socket) do
+    show = socket.assigns.show
 
-      e ->
+    case {Progress.next_episode(show), find_extra(socket.assigns.extras, params["extra"])} do
+      {_, :error} ->
+        {:noreply, push_patch(socket, to: ~p"/shows/#{show.id}", replace: true)}
+
+      {nil, {:ok, extra}} ->
         {:noreply,
-         push_patch(socket,
-           to: ~p"/shows/#{socket.assigns.show.id}/s/#{e.season_number}/e/#{e.episode_number}",
-           replace: true
-         )}
+         socket
+         |> cancel_countdown()
+         |> assign(episode: nil, file: nil)
+         |> play(extra, false)}
+
+      {e, {:ok, extra}} ->
+        {:noreply, push_patch(socket, to: here(show, e, extra), replace: true)}
     end
+  end
+
+  defp find_extra(_extras, nil), do: {:ok, nil}
+
+  defp find_extra(extras, id),
+    do: Enum.find_value(extras, :error, &(to_string(&1.id) == id && {:ok, &1}))
+
+  # Loads the episode's file, or one of the show's extras, into the player.
+  # The player loads the first itself; later ones are sent to it.
+  defp play(socket, extra, autoplay) do
+    %{episode: episode, file: file, progress: progress} = socket.assigns
+
+    {playing, src, start, item} =
+      case {extra, episode} do
+        {nil, nil} ->
+          {:nothing, nil, 0.0, nil}
+
+        {nil, episode} ->
+          {{:episode, episode.id}, stream_src(file), start_at(progress[episode.id]),
+           "episode:#{episode.id}"}
+
+        {extra, _} ->
+          {{:extra, extra.id}, stream_src(extra), 0.0, nil}
+      end
+
+    previous = socket.assigns.playing
+
+    socket =
+      if connected?(socket) and previous != nil and previous != playing,
+        do:
+          push_event(socket, "player:load", %{
+            src: src,
+            start: start,
+            item: item,
+            autoplay: autoplay or extra != nil
+          }),
+        else: socket
+
+    assign(socket, extra: extra, playing: playing, src: src, start: start, item: item)
   end
 
   defp find(seasons, s, e) do
@@ -251,7 +296,7 @@ defmodule CinemaWeb.ShowLive do
         src={@src}
         poster={still(@episode, @show)}
         start={@start}
-        item={@episode && "episode:#{@episode.id}"}
+        item={@item}
       >
         <:overlay>
           <div :if={@countdown} class="next" role="status">
@@ -269,7 +314,34 @@ defmodule CinemaWeb.ShowLive do
         </:overlay>
       </.player>
 
-      <section :if={@episode} class="now grid">
+      <section :if={@extra} class="now grid">
+        <div class="span-6">
+          <p class="now__code">{extra_label(@extra.extra_kind)}</p>
+          <h1 class="head">{@extra.title}</h1>
+          <p class="small muted">
+            {[
+              @extra.season_number &&
+                season_title(
+                  @show.kind,
+                  @extra.season_number,
+                  season_name(@seasons, @extra.season_number)
+                ),
+              seconds(@extra.duration)
+            ]
+            |> Enum.reject(&(&1 in [nil, false]))
+            |> Enum.join(" · ")}
+          </p>
+        </div>
+        <div :if={@episode} class="from-7">
+          <div class="actions">
+            <.link patch={episode_path(@show, @episode)} class="button">
+              Back to {code(@episode.season_number, episode_numbers(@episode, @file))}
+            </.link>
+          </div>
+        </div>
+      </section>
+
+      <section :if={@episode && !@extra} class="now grid">
         <div class="span-6">
           <p class="now__code">{code(@episode.season_number, episode_numbers(@episode, @file))}</p>
           <h1 class="head">{@episode.name}</h1>
@@ -429,13 +501,13 @@ defmodule CinemaWeb.ShowLive do
           <.link
             :if={file}
             patch={~p"/shows/#{@show.id}/s/#{episode.season_number}/e/#{episode.episode_number}"}
-            class={["episode", @episode && @episode.id == episode.id && "episode--current"]}
-            aria-current={@episode && @episode.id == episode.id && "true"}
+            class={["episode", current?(@episode, @extra, episode) && "episode--current"]}
+            aria-current={current?(@episode, @extra, episode) && "true"}
           >
             <.episode_row
               episode={episode}
               progress={@progress[episode.id]}
-              current={@episode && @episode.id == episode.id}
+              current={current?(@episode, @extra, episode)}
             />
           </.link>
           <div :if={!file} class="episode episode--missing">
@@ -455,7 +527,7 @@ defmodule CinemaWeb.ShowLive do
                 season_name(@seasons, extra.season_number)
               )}</span>
             </span>
-            <span>{extra.title}</span>
+            <.extra_link extra={extra} playing={@extra} to={here(@show, @episode, extra)} />
             <span class="small muted num">{seconds(extra.duration)}</span>
             <span class="end">
               <button
@@ -559,6 +631,13 @@ defmodule CinemaWeb.ShowLive do
 
   defp episode_path(show, e), do: ~p"/shows/#{show.id}/s/#{e.season_number}/e/#{e.episode_number}"
 
+  # This page: the episode (or the show), playing an extra or not.
+  defp here(show, episode, extra \\ nil)
+  defp here(show, nil, nil), do: ~p"/shows/#{show.id}"
+  defp here(show, nil, extra), do: ~p"/shows/#{show.id}?extra=#{extra.id}"
+  defp here(show, e, nil), do: episode_path(show, e)
+  defp here(show, e, extra), do: episode_path(show, e) <> "?extra=#{extra.id}"
+
   defp still(nil, show), do: image(show.backdrop_path, "w1280")
 
   defp still(episode, show),
@@ -572,6 +651,10 @@ defmodule CinemaWeb.ShowLive do
       |> then(&if(episode.episode_number in &1, do: &1, else: [episode.episode_number]))
 
   defp episode_numbers(episode, _), do: [episode.episode_number]
+
+  defp current?(nil, _extra, _episode), do: false
+  defp current?(selected, nil, episode), do: selected.id == episode.id
+  defp current?(_selected, _extra, _episode), do: false
 
   defp season_name(seasons, n),
     do: Enum.find_value(seasons, fn %{season: s} -> s.season_number == n && s.name end)

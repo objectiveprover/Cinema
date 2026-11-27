@@ -2,7 +2,8 @@ defmodule CinemaWeb.MovieLive do
   @moduledoc """
   A movie: the player on a black band, then the movie set like a poster:
   credits, the title large with its year, what it's about, its details, the
-  cast, extras and files.
+  cast, extras and files. `?extra=<id>` plays one of its extras instead
+  (without recording progress).
   """
   use CinemaWeb, :live_view
 
@@ -24,13 +25,17 @@ defmodule CinemaWeb.MovieLive do
           Phoenix.PubSub.subscribe(Cinema.PubSub, "progress")
         end
 
-        socket =
-          socket
-          |> assign(movie: movie, page_title: movie.title, fixing: false, subtitling: false)
-          |> load()
-
-        best = List.first(socket.assigns.files.versions)
-        {:ok, assign(socket, src: stream_src(best), start: start_at(socket.assigns.progress))}
+        {:ok,
+         socket
+         |> assign(
+           movie: movie,
+           page_title: movie.title,
+           fixing: false,
+           subtitling: false,
+           extra: nil,
+           playing: nil
+         )
+         |> load()}
 
       _ ->
         {:ok,
@@ -51,8 +56,63 @@ defmodule CinemaWeb.MovieLive do
 
       movie ->
         files = Catalog.movie_files(movie)
-        assign(socket, movie: movie, files: files, progress: Progress.get("movie", movie.id))
+
+        socket
+        |> assign(movie: movie, files: files, progress: Progress.get("movie", movie.id))
+        |> leave_missing_extra()
     end
+  end
+
+  # The extra being played was removed: back to the movie.
+  defp leave_missing_extra(%{assigns: %{extra: %{id: id}, files: files, movie: movie}} = socket) do
+    if Enum.any?(files.extras, &(&1.id == id)),
+      do: socket,
+      else: push_patch(socket, to: ~p"/movies/#{movie.id}", replace: true)
+  end
+
+  defp leave_missing_extra(socket), do: socket
+
+  @impl true
+  def handle_params(params, _url, socket) do
+    %{movie: movie, files: files} = socket.assigns
+    extra = params["extra"] && Enum.find(files.extras, &(to_string(&1.id) == params["extra"]))
+
+    if params["extra"] && !extra do
+      {:noreply, push_patch(socket, to: ~p"/movies/#{movie.id}", replace: true)}
+    else
+      {:noreply, play(socket, extra)}
+    end
+  end
+
+  # Loads the movie (its best version) or one of its extras into the player.
+  # The player loads the first itself; later ones are sent to it.
+  defp play(socket, extra) do
+    {playing, src, start, item} =
+      case extra do
+        nil ->
+          best = List.first(socket.assigns.files.versions)
+
+          {{:movie, best && best.id}, stream_src(best), start_at(socket.assigns.progress),
+           "movie:#{socket.assigns.movie.id}"}
+
+        extra ->
+          {{:extra, extra.id}, stream_src(extra), 0.0, nil}
+      end
+
+    previous = socket.assigns.playing
+
+    socket =
+      if connected?(socket) and previous != nil and previous != playing,
+        do:
+          push_event(socket, "player:load", %{
+            src: src,
+            start: start,
+            item: item,
+            autoplay: extra != nil
+          }),
+        else: socket
+
+    assign(socket, extra: extra, playing: playing, src: src, start: start, item: item)
   end
 
   @impl true
@@ -125,8 +185,21 @@ defmodule CinemaWeb.MovieLive do
         src={@src}
         poster={image(@movie.backdrop_path, "w1280")}
         start={@start}
-        item={"movie:#{@movie.id}"}
+        item={@item}
       />
+
+      <section :if={@extra} class="now grid">
+        <div class="span-6">
+          <p class="now__code">{extra_label(@extra.extra_kind)}</p>
+          <h2 class="head">{@extra.title}</h2>
+          <p class="small muted">{seconds(@extra.duration)}</p>
+        </div>
+        <div class="from-7">
+          <div class="actions">
+            <.link patch={~p"/movies/#{@movie.id}"} class="button">Back to the movie</.link>
+          </div>
+        </div>
+      </section>
 
       <dl class="credits">
         <.credit label="Directed by" people={crew(@movie, ["Director"])} />
@@ -230,7 +303,11 @@ defmodule CinemaWeb.MovieLive do
         <ul class="list">
           <li :for={extra <- @files.extras}>
             <span class="small muted">{extra_label(extra.extra_kind)}</span>
-            <span>{extra.title}</span>
+            <.extra_link
+              extra={extra}
+              playing={@extra}
+              to={~p"/movies/#{@movie.id}?extra=#{extra.id}"}
+            />
             <span class="small muted num">{seconds(extra.duration)}</span>
             <span class="end">
               <button
@@ -273,6 +350,20 @@ defmodule CinemaWeb.MovieLive do
         </ul>
       </section>
     </Layouts.app>
+    """
+  end
+
+  @doc "An extra's title, which plays it; the one playing says so."
+  attr :extra, :map, required: true
+  attr :playing, :map, default: nil
+  attr :to, :string, required: true
+
+  def extra_link(assigns) do
+    ~H"""
+    <span :if={@playing && @playing.id == @extra.id}>
+      <strong>{@extra.title}</strong> <span class="tag">Playing</span>
+    </span>
+    <.link :if={!(@playing && @playing.id == @extra.id)} patch={@to}>{@extra.title}</.link>
     """
   end
 

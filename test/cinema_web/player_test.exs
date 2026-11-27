@@ -120,4 +120,94 @@ defmodule CinemaWeb.PlayerTest do
 
     assert post(build_conn(), "/progress", %{"item" => "nonsense"}).status == 400
   end
+
+  defp extra!(attrs) do
+    Repo.insert!(
+      struct(
+        Cinema.Catalog.MediaFile,
+        Map.merge(
+          %{
+            role: "extra",
+            extra_kind: "featurette",
+            duration: 600.0,
+            original_path: "extra.mkv",
+            original_name: "extra.mkv",
+            size: 1,
+            mtime: 0,
+            imported_at: DateTime.utc_now(:second)
+          },
+          attrs
+        )
+      )
+    )
+  end
+
+  test "a movie's extra plays in its player, without recording progress", %{
+    conn: conn,
+    alien: alien
+  } do
+    extra =
+      extra!(%{
+        library_id: alien.library_id,
+        movie_id: alien.id,
+        title: "Making Of",
+        path: "Alien/Featurettes/Making Of.mkv"
+      })
+
+    {:ok, view, _} = live(conn, ~p"/movies/#{alien.id}")
+    view |> element(~s(a[href="/movies/#{alien.id}?extra=#{extra.id}"])) |> render_click()
+    assert_patch(view, ~p"/movies/#{alien.id}?extra=#{extra.id}")
+
+    src = "/stream/#{extra.id}/"
+    assert_push_event(view, "player:load", %{src: ^src <> _, item: nil, autoplay: true})
+    html = render(view)
+    assert html =~ "Back to the movie"
+    assert html =~ "Playing"
+
+    view |> element("a", "Back to the movie") |> render_click()
+    assert_push_event(view, "player:load", %{item: "movie:" <> _})
+
+    # Opened directly, the page starts on the extra.
+    {:ok, _view, html} = live(conn, ~p"/movies/#{alien.id}?extra=#{extra.id}")
+    assert html =~ ~s(data-src="/stream/#{extra.id}/)
+    refute html =~ "data-item="
+
+    # An extra that isn't this movie's goes back to the movie.
+    assert {:error, {:live_redirect, %{to: to}}} = live(conn, ~p"/movies/#{alien.id}?extra=0")
+    assert to == ~p"/movies/#{alien.id}"
+  end
+
+  test "a show's extra plays in its player and leads back to the episode", %{
+    conn: conn,
+    dark: dark
+  } do
+    extra =
+      extra!(%{
+        library_id: dark.library_id,
+        show_id: dark.id,
+        season_number: 1,
+        title: "Bloopers",
+        path: "Dark/Season 01/Featurettes/Bloopers.mkv"
+      })
+
+    {:ok, view, _} = live(conn, ~p"/shows/#{dark.id}/s/1/e/1")
+    path = ~p"/shows/#{dark.id}/s/1/e/1?extra=#{extra.id}"
+    view |> element(~s(a[href="#{path}"])) |> render_click()
+    assert_patch(view, path)
+    assert_push_event(view, "player:load", %{item: nil, autoplay: true})
+
+    html = render(view)
+    assert html =~ "Bloopers</h1>"
+    refute html =~ "episode--current"
+
+    view |> element("a", "Back to S01E01") |> render_click()
+    assert_push_event(view, "player:load", %{item: "episode:" <> _})
+    assert render(view) =~ "episode--current"
+
+    # The show's own address keeps the extra on its way to the next episode.
+    assert {:error, {:live_redirect, %{to: to}}} =
+             live(conn, ~p"/shows/#{dark.id}?extra=#{extra.id}")
+
+    assert to == path
+  end
 end
