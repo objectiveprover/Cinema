@@ -65,6 +65,27 @@ defmodule Cinema.FS do
   end
 
   @doc """
+  The bytes the files under `path` take (or `path`'s own size when it's a
+  file); 0 when it doesn't exist. Symbolic links aren't followed, so nothing
+  outside `path` is counted.
+  """
+  def usage(path) do
+    case File.lstat(path) do
+      {:ok, %File.Stat{type: :regular, size: size}} ->
+        size
+
+      {:ok, %File.Stat{type: :directory}} ->
+        case File.ls(path) do
+          {:ok, names} -> names |> Enum.map(&usage(Path.join(path, &1))) |> Enum.sum()
+          {:error, _} -> 0
+        end
+
+      _ ->
+        0
+    end
+  end
+
+  @doc """
   Removes `dir` and then each parent while they're empty, stopping at
   `stop` (which is never removed).
   """

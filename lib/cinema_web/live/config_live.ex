@@ -5,7 +5,9 @@ defmodule CinemaWeb.ConfigLive do
   """
   use CinemaWeb, :live_view
 
-  alias Cinema.{Config, Import, Libraries, Paths, Settings, Trash}
+  alias Cinema.{Catalog, Config, Import, Libraries, Paths, Settings, Trash}
+  alias Cinema.Catalog.{Show, ShowKind}
+  alias Cinema.Import.Attention
   alias Cinema.Libraries.Library
 
   @tabs [
@@ -43,11 +45,28 @@ defmodule CinemaWeb.ConfigLive do
     {:noreply, socket |> assign(:tab, tab) |> load(tab)}
   end
 
-  defp load(socket, :import),
-    do: assign(socket, held: Import.held(), active: Import.active(), recent: Import.recent())
+  defp load(socket, :import) do
+    held = Import.held()
+    {tv, releases} = Enum.split_with(held, &series_item?/1)
 
-  defp load(socket, :libraries),
-    do: assign(socket, libraries: Libraries.list(), new_library: to_form(Libraries.change()))
+    assign(socket,
+      held: held,
+      series: series(tv),
+      releases: releases,
+      active: Import.active(),
+      recent: Import.recent()
+    )
+  end
+
+  defp load(socket, :libraries) do
+    libraries = Libraries.list()
+
+    socket
+    |> assign(libraries: libraries, new_library: to_form(Libraries.change()))
+    |> assign_async(:library_usage, fn ->
+      {:ok, %{library_usage: Map.new(libraries, &{&1.id, Cinema.FS.usage(Libraries.dir(&1))})}}
+    end)
+  end
 
   defp load(socket, :trash),
     do: assign(socket, trash: Trash.list(), trash_days: Settings.get(:trash_days))
@@ -55,7 +74,11 @@ defmodule CinemaWeb.ConfigLive do
   defp load(socket, :settings),
     do: assign(socket, settings: to_form(Settings.change(), as: :settings))
 
-  defp load(socket, :status), do: assign(socket, status: status())
+  defp load(socket, :status) do
+    socket
+    |> assign(status: status())
+    |> assign_async(:storage_usage, fn -> {:ok, %{storage_usage: storage_usage()}} end)
+  end
 
   @impl true
   def handle_info({:import, _, _}, socket), do: {:noreply, refresh(socket, :import)}
@@ -135,19 +158,162 @@ defmodule CinemaWeb.ConfigLive do
      assign(socket, :modal, %{kind: :subtitle, item: item, file: held_file(item, path)})}
   end
 
-  def handle_event("open_episode", %{"id" => id, "path" => path}, socket) do
+  def handle_event("open_edit", %{"id" => id, "path" => path}, socket) do
     item = Import.get!(id)
     file = held_file(item, path)
 
-    seasons =
-      case Import.show(item.library, file["tmdb_id"]) do
-        nil -> []
-        show -> Cinema.Catalog.seasons(show)
+    {kind, seasons} =
+      case item.library.kind == "shows" && Import.show(item.library, file["tmdb_id"]) do
+        %Show{} = show -> {show.kind, Catalog.season_list(show)}
+        _ -> {nil, []}
       end
 
-    {:noreply,
-     assign(socket, :modal, %{kind: :episode, item: item, file: file, seasons: seasons})}
+    modal = %{kind: :edit, item: item, file: file, show_kind: kind, seasons: seasons}
+    {:noreply, assign(socket, :modal, modal)}
   end
+
+  def handle_event("move_season", %{"id" => id, "path" => path, "season" => season}, socket) do
+    item = Import.get!(id)
+    file = held_file(item, path)
+    Import.choose(item, path, %{"tmdb_id" => file["tmdb_id"], "season" => season})
+    {:noreply, socket |> assign(:modal, nil) |> load(:import)}
+  end
+
+  def handle_event(
+        "set_show_kind",
+        %{"item_id" => id, "tmdb_id" => tmdb_id, "kind" => kind},
+        socket
+      ) do
+    item = Import.get!(id)
+
+    case Import.set_show_kind(item.library, String.to_integer(tmdb_id), kind) do
+      {:ok, _} -> {:noreply, load(socket, :import)}
+      {:error, message} -> {:noreply, put_flash(socket, :error, error_text(message))}
+    end
+  end
+
+  # ---- A series: trying it again, finding its show, editing a season
+
+  def handle_event("retry_series", %{"series" => id}, socket) do
+    with %{} = series <- find_series(socket, id), do: Enum.each(series.items, &Import.retry/1)
+    {:noreply, load(socket, :import)}
+  end
+
+  def handle_event("search_series", %{"series" => id, "query" => query, "year" => year}, socket) do
+    case Import.search("shows", String.trim(query), parse_year(year)) do
+      {:ok, results} ->
+        {:noreply, update(socket, :searches, &Map.put(&1, id, Enum.take(results, 8)))}
+
+      {:error, message} ->
+        {:noreply, put_flash(socket, :error, message)}
+    end
+  end
+
+  def handle_event("choose_series_show", %{"series" => id, "tmdb_id" => tmdb_id}, socket) do
+    with %{} = series <- find_series(socket, id) do
+      for {item, paths} <- Attention.series_files(series),
+          do: Import.choose_show(item, paths, String.to_integer(tmdb_id))
+    end
+
+    {:noreply, socket |> update(:searches, &Map.delete(&1, id)) |> load(:import)}
+  end
+
+  # A season's Edit popup: find the season on TMDB as another entry.
+  def handle_event("open_season_edit", %{"series" => id, "season" => n}, socket) do
+    case find_series(socket, id) do
+      nil ->
+        {:noreply, socket}
+
+      series ->
+        n = String.to_integer(n)
+
+        modal =
+          %{
+            kind: :season_edit,
+            series: series,
+            tmdb_id: series.tmdb_id,
+            season: n,
+            show_name: series.name,
+            query: series.name,
+            results: nil,
+            picked: nil,
+            episodes: Enum.find(series.seasons, %{rows: []}, &(&1.number == n)).rows,
+            targets: season_targets(series, n),
+            moving: nil,
+            moves: %{}
+          }
+          |> search_sources(series.name)
+
+        {:noreply, assign(socket, :modal, modal)}
+    end
+  end
+
+  # Moving a season's episodes to other seasons: each move is staged in the
+  # popup, then saved together.
+  def handle_event("move_episode", %{"path" => path}, %{assigns: %{modal: modal}} = socket) do
+    moving = if modal.moving == path, do: nil, else: path
+    {:noreply, assign(socket, :modal, %{modal | moving: moving})}
+  end
+
+  def handle_event(
+        "stage_move",
+        %{"path" => path, "season" => n},
+        %{assigns: %{modal: modal}} = socket
+      ) do
+    moves = Map.put(modal.moves, path, String.to_integer(n))
+    {:noreply, assign(socket, :modal, %{modal | moves: moves, moving: nil})}
+  end
+
+  def handle_event("unstage_move", %{"path" => path}, %{assigns: %{modal: modal}} = socket),
+    do: {:noreply, assign(socket, :modal, %{modal | moves: Map.delete(modal.moves, path)})}
+
+  def handle_event("save_moves", _, %{assigns: %{modal: modal}} = socket) do
+    modal.episodes
+    |> Enum.filter(&Map.has_key?(modal.moves, &1.file["path"]))
+    |> Enum.group_by(& &1.item.id)
+    |> Enum.each(fn {_id, [row | _] = rows} ->
+      moves = Map.new(rows, &{&1.file["path"], modal.moves[&1.file["path"]]})
+      Import.move_to_seasons(Import.get!(row.item.id), moves, modal.tmdb_id)
+    end)
+
+    count = map_size(modal.moves)
+
+    {:noreply,
+     socket
+     |> assign(:modal, nil)
+     |> put_flash(:info, "Moved #{count} #{plural(count, "episode")}; matching them again.")
+     |> load(:import)}
+  end
+
+  def handle_event(
+        "find_season_search",
+        %{"query" => query},
+        %{assigns: %{modal: modal}} = socket
+      ),
+      do: {:noreply, assign(socket, :modal, search_sources(%{modal | picked: nil}, query))}
+
+  def handle_event("pick_source", %{"tmdb_id" => source}, %{assigns: %{modal: modal}} = socket) do
+    source = String.to_integer(source)
+
+    case Import.tmdb_seasons(source) do
+      {:ok, [only]} ->
+        apply_source(socket, modal, source, only.number)
+
+      {:ok, seasons} ->
+        name = Enum.find_value(modal.results, &(&1.tmdb_id == source && &1.title))
+        picked = %{tmdb_id: source, name: name, seasons: seasons}
+        {:noreply, assign(socket, :modal, %{modal | picked: picked})}
+
+      {:error, message} ->
+        {:noreply, put_flash(socket, :error, message)}
+    end
+  end
+
+  def handle_event("pick_source_season", %{"season" => n}, %{assigns: %{modal: modal}} = socket),
+    do: apply_source(socket, modal, modal.picked.tmdb_id, String.to_integer(n))
+
+  def handle_event("back_to_results", _, %{assigns: %{modal: modal}} = socket),
+    do: {:noreply, assign(socket, :modal, %{modal | picked: nil})}
 
   def handle_event("close_modal", _, socket), do: {:noreply, assign(socket, :modal, nil)}
 
@@ -182,30 +348,6 @@ defmodule CinemaWeb.ConfigLive do
 
   def handle_event("pair_subtitle", _params, socket),
     do: {:noreply, put_flash(socket, :error, "Pick a video.")}
-
-  def handle_event("pick_episodes", %{"id" => id, "path" => path} = params, socket) do
-    picked =
-      for value <- params["episodes"] || [],
-          [s, e] = String.split(value, ":"),
-          do: {String.to_integer(s), String.to_integer(e)}
-
-    case picked |> Enum.map(&elem(&1, 0)) |> Enum.uniq() do
-      [season] ->
-        Import.choose(Import.get!(id), path, %{
-          "tmdb_id" => params["tmdb_id"],
-          "season" => season,
-          "episodes" => Enum.map(picked, &elem(&1, 1))
-        })
-
-        {:noreply, socket |> assign(:modal, nil) |> load(:import)}
-
-      [] ->
-        {:noreply, put_flash(socket, :error, "Pick an episode.")}
-
-      _ ->
-        {:noreply, put_flash(socket, :error, "One file can only hold episodes of one season.")}
-    end
-  end
 
   # ---- Libraries ------------------------------------------------------------
 
@@ -305,6 +447,119 @@ defmodule CinemaWeb.ConfigLive do
     end
   end
 
+  defp search_sources(modal, query) do
+    results =
+      case Import.search("shows", String.trim(query || ""), nil) do
+        {:ok, results} -> results |> Enum.reject(&(&1.tmdb_id == modal.tmdb_id)) |> Enum.take(8)
+        {:error, _} -> []
+      end
+
+    %{modal | query: query, results: results}
+  end
+
+  defp apply_source(socket, modal, source, source_season) do
+    series = modal.series
+    files = Attention.season_files(series, modal.season)
+    library = hd(series.items).library
+
+    case Import.set_season_source(
+           library,
+           modal.tmdb_id,
+           modal.season,
+           source,
+           source_season,
+           files
+         ) do
+      {:ok, _} ->
+        {:noreply,
+         socket
+         |> assign(:modal, nil)
+         |> put_flash(
+           :info,
+           "#{season(modal.season)} of #{modal.show_name} is read from that entry now."
+         )
+         |> load(:import)}
+
+      {:error, message} ->
+        {:noreply, put_flash(socket, :error, error_text(message))}
+    end
+  end
+
+  defp error_text(message) when is_binary(message), do: message
+  defp error_text(message), do: inspect(message)
+
+  # A held TV release that's waiting for matches is listed in its series;
+  # any other release on its own.
+  defp series_item?(item),
+    do:
+      item.library.kind == "shows" and item.status == "needs_match" and
+        Enum.any?(item.files, &(&1["type"] in [nil, "video"]))
+
+  # The series of the held TV releases, with what the page needs to know
+  # about their shows (looked up here, grouped by `Attention`).
+  defp series(items) do
+    libraries = Map.new(items, &{&1.library_id, &1.library})
+
+    by_title =
+      for(
+        item <- items,
+        file <- item.files,
+        title = get_in(file, ["guess", "title"]),
+        do: {item.library_id, Cinema.Match.normalize(title), title}
+      )
+      |> Enum.uniq_by(fn {library_id, normalized, _} -> {library_id, normalized} end)
+      |> Enum.flat_map(fn {library_id, normalized, title} ->
+        case Import.show_id_by_title(library_id, title) do
+          nil -> []
+          id -> [{{library_id, normalized}, id}]
+        end
+      end)
+      |> Map.new()
+
+    pairs =
+      for(
+        item <- items,
+        file <- item.files,
+        is_integer(file["tmdb_id"]),
+        do: {item.library_id, file["tmdb_id"]}
+      ) ++ Enum.map(by_title, fn {{library_id, _}, id} -> {library_id, id} end)
+
+    shows =
+      pairs
+      |> Enum.uniq_by(&elem(&1, 1))
+      |> Map.new(fn {library_id, id} -> {id, show_info(libraries[library_id], id)} end)
+
+    Attention.series(items, %{shows: shows, by_title: by_title})
+  end
+
+  defp show_info(library, id) do
+    case Import.show(library, id) do
+      nil ->
+        %{name: Import.title_name(library, id), kind: nil, seasons: %{}}
+
+      show ->
+        seasons = Map.new(Catalog.season_list(show), &{&1.season_number, &1.name})
+        %{name: show.name, kind: show.kind, seasons: seasons}
+    end
+  end
+
+  defp find_series(socket, id), do: Enum.find(socket.assigns.series, &(&1.id == id))
+
+  # The seasons a season's episodes can move to: the show's (as catalogued)
+  # and the series' (as its files say), but not the season itself.
+  defp season_targets(series, n) do
+    catalogued =
+      case series.tmdb_id && Import.show(hd(series.items).library, series.tmdb_id) do
+        %Show{} = show -> Enum.map(Catalog.season_list(show), &{&1.season_number, &1.name})
+        _ -> []
+      end
+
+    (catalogued ++ Enum.map(series.seasons, &{&1.number, &1.name}))
+    |> Enum.uniq_by(&elem(&1, 0))
+    |> Enum.reject(&(elem(&1, 0) == n))
+    |> Enum.sort_by(&{elem(&1, 0) == 0, elem(&1, 0)})
+  end
+
   defp parse_year(text) do
     case Integer.parse(to_string(text)) do
       {y, ""} when y in 1880..2100 -> y
@@ -326,6 +581,7 @@ defmodule CinemaWeb.ConfigLive do
       main_db: Config.display_path(Paths.main_db()),
       metadata_db: Config.display_path(Paths.metadata_db()),
       images: Config.display_path(Paths.images_dir()),
+      cache: Config.display_path(Paths.cache_dir()),
       secrets: Cinema.Env.presence() |> Enum.sort(),
       tools:
         for key <- [:ffmpeg_path, :ffprobe_path] do
@@ -334,6 +590,19 @@ defmodule CinemaWeb.ConfigLive do
         end,
       version: Application.spec(:cinema, :vsn) |> to_string(),
       transcoding: transcoding(Cinema.Stream.Encoder.current())
+    }
+  end
+
+  # A SQLite database is its file plus the write-ahead log beside it.
+  defp storage_usage do
+    db = fn path -> Enum.sum_by(["", "-wal", "-shm"], &Cinema.FS.usage(path <> &1)) end
+
+    %{
+      media_dir: Cinema.FS.usage(Paths.media_dir()),
+      main_db: db.(Paths.main_db()),
+      metadata_db: db.(Paths.metadata_db()),
+      images: Cinema.FS.usage(Paths.images_dir()),
+      cache: Cinema.FS.usage(Paths.cache_dir())
     }
   end
 
@@ -380,6 +649,8 @@ defmodule CinemaWeb.ConfigLive do
       <.import_tab
         :if={@tab == :import}
         held={@held}
+        series={@series}
+        releases={@releases}
         active={@active}
         recent={@recent}
         searches={@searches}
@@ -387,12 +658,13 @@ defmodule CinemaWeb.ConfigLive do
       <.libraries_tab
         :if={@tab == :libraries}
         libraries={@libraries}
+        usage={@library_usage}
         form={@new_library}
         renaming={@renaming}
       />
       <.trash_tab :if={@tab == :trash} entries={@trash} days={@trash_days} />
       <.settings_tab :if={@tab == :settings} form={@settings} />
-      <.status_tab :if={@tab == :status} status={@status} />
+      <.status_tab :if={@tab == :status} status={@status} usage={@storage_usage} />
       <.import_modal :if={@modal} modal={@modal} />
     </Layouts.app>
     """
@@ -410,7 +682,8 @@ defmodule CinemaWeb.ConfigLive do
       <p :if={@held == []} class="muted">
         Nothing. Files dropped into an inbox (<span class="num">Inbox/&lt;Library&gt;</span>) are imported once they stop changing.
       </p>
-      <.release :for={item <- @held} item={item} results={@searches[item.id]} />
+      <.series_block :for={series <- @series} series={series} results={@searches[series.id]} />
+      <.release :for={item <- @releases} item={item} results={@searches[item.id]} />
     </section>
 
     <section :if={@active != []} class="section rule-3">
@@ -435,6 +708,107 @@ defmodule CinemaWeb.ConfigLive do
           </span>
         </li>
       </ul>
+    </section>
+    """
+  end
+
+  attr :series, :map, required: true
+  attr :results, :list, default: nil
+
+  # A series held for the user: its name and type, then its loose episodes
+  # and its seasons, each season with its own Edit.
+  defp series_block(assigns) do
+    ~H"""
+    <section class="attention-section rule-4" id={"series-#{@series.id}"}>
+      <div class="attention-show__head">
+        <h3 class="release__name">{@series.name}</h3>
+        <div class="form-row">
+          <.kind_form
+            :if={@series.tmdb_id}
+            id={"show-kind-#{@series.library_id}-#{@series.tmdb_id}"}
+            item={hd(@series.items)}
+            tmdb_id={@series.tmdb_id}
+            kind={@series.kind}
+          />
+          <button
+            type="button"
+            class="button"
+            phx-click="retry_series"
+            phx-value-series={@series.id}
+          >
+            Try again
+          </button>
+        </div>
+      </div>
+
+      <div :if={!@series.tmdb_id} class="video">
+        <div>
+          <p class="label">Search TMDB</p>
+          <p class="small muted">The show you pick is used for every video of this series.</p>
+        </div>
+        <div class="stack">
+          <form
+            id={"series-search-#{@series.id}"}
+            class="form-row"
+            phx-submit="search_series"
+            phx-value-series={@series.id}
+          >
+            <label class="field" style="flex: 1">
+              <span class="small muted">Title</span>
+              <input class="input" name="query" value={@series.title} />
+            </label>
+            <label class="field">
+              <span class="small muted">Year</span>
+              <input class="input input--short" name="year" inputmode="numeric" />
+            </label>
+            <button class="button">Search</button>
+          </form>
+          <p :if={@results == []} class="muted">Nothing found.</p>
+          <div :if={@results not in [nil, []]} class="candidates">
+            <div :for={c <- @results} class="candidate">
+              <.poster path={c.poster_path} />
+              <span>{c.title} <span class="muted num">{c.year}</span></span>
+              <button
+                type="button"
+                class="button"
+                phx-click="choose_series_show"
+                phx-value-series={@series.id}
+                phx-value-tmdb_id={c.tmdb_id}
+              >
+                Use this
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <.file_row :for={row <- @series.loose} item={row.item} file={row.file} />
+
+      <div :for={season <- @series.seasons} class="attention-season">
+        <div class="attention-season__head">
+          <h4 class="attention-season__title">
+            {season_title(@series.kind, season.number, season.name)}
+          </h4>
+          <button
+            :if={@series.tmdb_id && season.number != 0}
+            type="button"
+            class="button"
+            phx-click="open_season_edit"
+            phx-value-series={@series.id}
+            phx-value-season={season.number}
+          >
+            Edit
+          </button>
+        </div>
+        <.file_row :for={row <- season.rows} item={row.item} file={row.file} />
+      </div>
+
+      <div :if={@series.subtitles != []} class="attention-season">
+        <div class="attention-season__head">
+          <h4 class="attention-season__title">Subtitles</h4>
+        </div>
+        <.file_row :for={row <- @series.subtitles} item={row.item} file={row.file} />
+      </div>
     </section>
     """
   end
@@ -493,74 +867,7 @@ defmodule CinemaWeb.ConfigLive do
         </button>
       </div>
 
-      <div :for={file <- @item.files} class="video">
-        <div>
-          <p class="video__path">{file["path"]}</p>
-          <p :if={file["type"] == "subtitle"} class="small muted">
-            Subtitle{if file["language"], do: " · #{String.upcase(file["language"])}"}
-          </p>
-          <p :if={file["type"] != "subtitle"} class="small muted">{guess_label(file["guess"])}</p>
-          <p :if={file["label"]} class="small muted">{file["label"]}</p>
-        </div>
-        <div class="stack">
-          <p :if={file["status"] == "matched"}>
-            <span class="tag tag--muted">{if file["extra"], do: "Extra", else: "Matched"}</span>
-            {file["match"]}
-          </p>
-          <p :if={file["status"] == "duplicate"}>{file["match"]}</p>
-          <p :if={file["reason"]}>
-            <span :if={file["not_listed"]} class="tag">Not on TMDB</span>
-            {file["reason"]}
-          </p>
-          <p :if={suggestion = top_suggestion(file)} class="small muted">
-            Suggested: {suggestion}
-          </p>
-          <div :if={file["existing"] not in [nil, []]} class="small">
-            <p class="label">Already in the library</p>
-            <p :for={e <- file["existing"]} class="video__path">
-              {e["path"]} <span class="muted">{e["label"]}</span>
-            </p>
-          </div>
-          <.candidates
-            :if={file["status"] == "unmatched" and file["candidates"] not in [nil, []]}
-            item={@item}
-            path={file["path"]}
-            candidates={file["candidates"]}
-          />
-          <div :if={actions?(@item, file)} class="form-row">
-            <button
-              :if={choose_episode?(@item, file)}
-              type="button"
-              class="button"
-              phx-click="open_episode"
-              phx-value-id={@item.id}
-              phx-value-path={file["path"]}
-            >
-              Choose episode
-            </button>
-            <button
-              :if={mark_extra?(@item, file)}
-              type="button"
-              class="button"
-              phx-click="open_extra"
-              phx-value-id={@item.id}
-              phx-value-path={file["path"]}
-            >
-              Mark as extra
-            </button>
-            <button
-              :if={choose_video?(file)}
-              type="button"
-              class="button"
-              phx-click="open_subtitle"
-              phx-value-id={@item.id}
-              phx-value-path={file["path"]}
-            >
-              Choose video
-            </button>
-          </div>
-        </div>
-      </div>
+      <.file_row :for={file <- @item.files} item={@item} file={file} />
 
       <div :if={@item.status == "needs_match" and unmatched(@item) != []} class="video">
         <div>
@@ -587,6 +894,105 @@ defmodule CinemaWeb.ConfigLive do
         </div>
       </div>
     </article>
+    """
+  end
+
+  attr :id, :string, required: true
+  attr :item, :map, required: true
+  attr :tmdb_id, :integer, required: true
+  attr :kind, :string, default: nil
+
+  # A show's type, chosen once per show.
+  defp kind_form(assigns) do
+    ~H"""
+    <form id={@id} phx-change="set_show_kind">
+      <input type="hidden" name="item_id" value={@item.id} />
+      <input type="hidden" name="tmdb_id" value={@tmdb_id} />
+      <label class="field field--inline">
+        <span class="small muted">Type</span>
+        <select class="select" name="kind">
+          <option
+            :for={{value, label} <- ShowKind.all()}
+            value={value}
+            selected={value == (@kind || ShowKind.default())}
+          >
+            {label}
+          </option>
+        </select>
+      </label>
+    </form>
+    """
+  end
+
+  attr :item, :map, required: true
+  attr :file, :map, required: true
+
+  defp file_row(assigns) do
+    ~H"""
+    <div class="video">
+      <div :if={@file["status"] == "matched" and video_row?(@file)}>
+        <p>{@file["episode_label"] || @file["match"] || @file["path"]}</p>
+        <p :if={@file["episode_label"] || @file["match"]} class="small muted video__path">
+          {@file["path"]}
+        </p>
+      </div>
+      <div :if={@file["status"] != "matched" or not video_row?(@file)}>
+        <p class="video__path">{@file["path"]}</p>
+        <p :if={@file["type"] == "subtitle"} class="small muted">
+          Subtitle{if @file["language"], do: " · #{String.upcase(@file["language"])}"}
+        </p>
+        <p :if={@file["type"] != "subtitle"} class="small muted">{guess_label(@file["guess"])}</p>
+        <p :if={@file["label"]} class="small muted">{@file["label"]}</p>
+      </div>
+      <div class="stack">
+        <p :if={@file["status"] == "matched"} class="video__end">
+          <span class="tag tag--muted">{if @file["extra"], do: "Extra", else: "Matched"}</span>
+        </p>
+        <p :if={@file["status"] == "matched" and @file["type"] == "subtitle"}>{@file["match"]}</p>
+        <p :if={@file["status"] == "duplicate"}>{@file["match"]}</p>
+        <p :if={@file["reason"]}>
+          <span :if={@file["not_listed"]} class="tag">Not on TMDB</span>
+          {@file["reason"]}
+        </p>
+        <p :if={suggestion = top_suggestion(@file)} class="small muted">
+          Suggested: {suggestion}
+        </p>
+        <div :if={@file["existing"] not in [nil, []]} class="small">
+          <p class="label">Already in the library</p>
+          <p :for={e <- @file["existing"]} class="video__path">
+            {e["path"]} <span class="muted">{e["label"]}</span>
+          </p>
+        </div>
+        <.candidates
+          :if={@file["status"] == "unmatched" and @file["candidates"] not in [nil, []]}
+          item={@item}
+          path={@file["path"]}
+          candidates={@file["candidates"]}
+        />
+        <div :if={edit?(@item, @file) or choose_video?(@file)} class="form-row">
+          <button
+            :if={edit?(@item, @file)}
+            type="button"
+            class="button"
+            phx-click="open_edit"
+            phx-value-id={@item.id}
+            phx-value-path={@file["path"]}
+          >
+            Edit
+          </button>
+          <button
+            :if={choose_video?(@file)}
+            type="button"
+            class="button"
+            phx-click="open_subtitle"
+            phx-value-id={@item.id}
+            phx-value-path={@file["path"]}
+          >
+            Choose video
+          </button>
+        </div>
+      </div>
+    </div>
     """
   end
 
@@ -650,12 +1056,9 @@ defmodule CinemaWeb.ConfigLive do
 
   defp video_row?(file), do: file["type"] in [nil, "video"]
 
-  defp choose_episode?(item, file),
-    do:
-      video_row?(file) and item.library.kind == "shows" and file["status"] == "unmatched" and
-        file["tmdb_id"] != nil
-
-  defp mark_extra?(item, file),
+  # A video still to be settled whose title is known: its season can be
+  # changed (TV) or it can be marked as an extra.
+  defp edit?(item, file),
     do:
       video_row?(file) and item.status in ["needs_match", "duplicate"] and
         file["status"] in ["unmatched", "duplicate"] and file["tmdb_id"] != nil
@@ -664,9 +1067,6 @@ defmodule CinemaWeb.ConfigLive do
     do:
       file["type"] == "subtitle" and file["status"] == "unpaired" and
         (file["suggestions"] || file["library"] || []) != []
-
-  defp actions?(item, file),
-    do: choose_episode?(item, file) or mark_extra?(item, file) or choose_video?(file)
 
   defp top_suggestion(%{"type" => "subtitle", "status" => "unpaired"} = file) do
     case file["suggestions"] || file["library"] || [] do
@@ -781,48 +1181,179 @@ defmodule CinemaWeb.ConfigLive do
     """
   end
 
-  defp import_modal(%{modal: %{kind: :episode}} = assigns) do
+  defp import_modal(%{modal: %{kind: :edit}} = assigns) do
     ~H"""
-    <.modal id="episode-modal" title="Which episode is this?" on_close="close_modal">
+    <.modal id="edit-modal" title="Edit" on_close="close_modal">
       <:subtitle>{@modal.file["path"]}</:subtitle>
-      <form
-        id="episode-form"
-        class="modal__body"
-        phx-submit="pick_episodes"
-        phx-value-id={@modal.item.id}
-      >
-        <input type="hidden" name="path" value={@modal.file["path"]} />
-        <input type="hidden" name="tmdb_id" value={@modal.file["tmdb_id"]} />
-        <p :if={@modal.seasons == []} class="muted">No episodes of this show are catalogued.</p>
-        <div :for={%{season: season, episodes: episodes} <- @modal.seasons} class="choice-group">
-          <span class="label">
-            {if season.season_number == 0, do: "Specials", else: "Season #{season.season_number}"}
-          </span>
-          <label :for={{e, file} <- episodes} class={["choice", file && "choice--present"]}>
-            <input
-              type="checkbox"
-              name="episodes[]"
-              value={"#{e.season_number}:#{e.episode_number}"}
-              checked={guessed?(@modal.file, e)}
-            />
-            <span class="choice__name">
-              <span class="num">
-                S{Cinema.Naming.pad(e.season_number)}E{Cinema.Naming.pad(e.episode_number)}
+      <div class="modal__body">
+        <.modal_row :if={@modal.item.library.kind == "shows"} label="Season">
+          <p :if={@modal.seasons == []} class="muted">No seasons of this show are catalogued.</p>
+          <div :if={@modal.seasons != []} class="picks">
+            <button
+              :for={s <- @modal.seasons}
+              type="button"
+              class="pick"
+              phx-click="move_season"
+              phx-value-id={@modal.item.id}
+              phx-value-path={@modal.file["path"]}
+              phx-value-season={s.season_number}
+              disabled={s.season_number == Attention.season_of(@modal.file)}
+            >
+              <span class="pick__name">
+                {season_title(@modal.show_kind, s.season_number, s.name)}
               </span>
-              {e.name}
-            </span>
-            <span class="small muted num">{e.air_date}</span>
-          </label>
-        </div>
-        <div class="modal__actions">
-          <button class="button button--primary">Use</button>
-          <button type="button" class="link-button" phx-click="close_modal">Cancel</button>
-          <span class="small muted">Tick several for a file that holds more than one episode.</span>
-        </div>
-      </form>
+              <span class="small muted">
+                {if s.season_number == Attention.season_of(@modal.file),
+                  do: "Current",
+                  else: s.episode_count && "#{s.episode_count} #{plural(s.episode_count, "episode")}"}
+              </span>
+            </button>
+          </div>
+          <p class="field__hint">The file keeps its episode number in the season you pick.</p>
+        </.modal_row>
+        <.modal_row label="Extra">
+          <button
+            type="button"
+            class="button"
+            phx-click="open_extra"
+            phx-value-id={@modal.item.id}
+            phx-value-path={@modal.file["path"]}
+          >
+            Mark as extra…
+          </button>
+        </.modal_row>
+      </div>
+      <div class="modal__actions">
+        <button type="button" class="link-button" phx-click="close_modal">Cancel</button>
+      </div>
     </.modal>
     """
   end
+
+  defp import_modal(%{modal: %{kind: :season_edit}} = assigns) do
+    ~H"""
+    <.modal id="season-edit-modal" title={"Edit #{season(@modal.season)}"} on_close="close_modal">
+      <:subtitle>{@modal.show_name}</:subtitle>
+      <div class="modal__body">
+        <.modal_row label="Find on TMDB">
+          <p class="field__hint">
+            When TMDB lists this season as an entry of its own, pick it: its episodes become this
+            season's, keeping their numbers, for every file of the season.
+          </p>
+          <form id="find-season-form" class="form-row" phx-submit="find_season_search">
+            <label class="field" style="flex: 1">
+              <span class="small muted">Title</span>
+              <input class="input" name="query" value={@modal.query} />
+            </label>
+            <button class="button">Search</button>
+          </form>
+
+          <div :if={@modal.picked == nil} class="picks">
+            <p :if={@modal.results == []} class="muted">Nothing found.</p>
+            <button
+              :for={c <- @modal.results || []}
+              type="button"
+              class="pick pick--poster"
+              phx-click="pick_source"
+              phx-value-tmdb_id={c.tmdb_id}
+            >
+              <.poster path={c.poster_path} />
+              <span class="pick__name">{c.title}</span>
+              <span class="small muted num">{c.year}</span>
+            </button>
+          </div>
+
+          <div :if={@modal.picked}>
+            <p class="label">Which season of {@modal.picked.name}?</p>
+            <div class="picks">
+              <button
+                :for={s <- @modal.picked.seasons}
+                type="button"
+                class="pick"
+                phx-click="pick_source_season"
+                phx-value-season={s.number}
+              >
+                <span class="pick__name">{s.name || season(s.number)}</span>
+                <span class="small muted num">
+                  {[
+                    s.year,
+                    s.episode_count && "#{s.episode_count} #{plural(s.episode_count, "episode")}"
+                  ]
+                  |> Enum.reject(&is_nil/1)
+                  |> Enum.join(" · ")}
+                </span>
+              </button>
+            </div>
+          </div>
+        </.modal_row>
+
+        <.modal_row :if={@modal.episodes != []} label="Episodes">
+          <div class="picks">
+            <div :for={row <- @modal.episodes} class="episode-move">
+              <div class="episode-move__line">
+                <span>
+                  {row.file["episode_label"] || Path.basename(row.file["path"])}
+                  <span class="small muted video__path">{row.file["path"]}</span>
+                </span>
+                <span :if={to = @modal.moves[row.file["path"]]} class="small">
+                  To {season_title(@modal.series.kind, to, target_name(@modal.targets, to))}
+                  <button
+                    type="button"
+                    class="link-button small"
+                    phx-click="unstage_move"
+                    phx-value-path={row.file["path"]}
+                  >
+                    Undo
+                  </button>
+                </span>
+                <button
+                  :if={!@modal.moves[row.file["path"]]}
+                  type="button"
+                  class="button"
+                  phx-click="move_episode"
+                  phx-value-path={row.file["path"]}
+                  aria-expanded={to_string(@modal.moving == row.file["path"])}
+                >
+                  Move…
+                </button>
+              </div>
+              <div :if={@modal.moving == row.file["path"]} class="picks episode-move__targets">
+                <p :if={@modal.targets == []} class="muted">This show has no other season.</p>
+                <button
+                  :for={{n, name} <- @modal.targets}
+                  type="button"
+                  class="pick"
+                  phx-click="stage_move"
+                  phx-value-path={row.file["path"]}
+                  phx-value-season={n}
+                >
+                  <span class="pick__name">{season_title(@modal.series.kind, n, name)}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+          <p class="field__hint">An episode keeps its number in the season it moves to.</p>
+        </.modal_row>
+      </div>
+      <div class="modal__actions">
+        <button
+          :if={@modal.moves != %{}}
+          type="button"
+          class="button button--primary"
+          phx-click="save_moves"
+        >
+          Save
+        </button>
+        <button :if={@modal.picked} type="button" class="link-button" phx-click="back_to_results">
+          Back to results
+        </button>
+        <button type="button" class="link-button" phx-click="close_modal">Cancel</button>
+      </div>
+    </.modal>
+    """
+  end
+
+  defp target_name(targets, n), do: Enum.find_value(targets, fn {t, name} -> t == n && name end)
 
   defp extra_kinds, do: ["other" | Enum.sort(Import.extra_kinds() -- ["other"])]
 
@@ -841,11 +1372,6 @@ defmodule CinemaWeb.ConfigLive do
     |> Enum.reject(&is_nil/1)
     |> Path.join()
   end
-
-  defp guessed?(%{"guess" => %{"season" => s, "episodes" => eps}}, e) when is_list(eps),
-    do: e.season_number == s and e.episode_number in eps
-
-  defp guessed?(_file, _e), do: false
 
   attr :path, :string, default: nil
 
@@ -909,7 +1435,10 @@ defmodule CinemaWeb.ConfigLive do
     ~H"""
     <section class="section rule-2">
       <div class="section__head">
-        <h2 class="head">Libraries</h2>
+        <h2 class="head">
+          Libraries
+          <span :if={@usage.ok?} class="count">{size(Enum.sum(Map.values(@usage.result)))}</span>
+        </h2>
       </div>
       <p class="muted" style="margin-bottom: var(--space-3)">
         In this order on Home. Each library keeps its files in its own folder of the Media directory,
@@ -931,6 +1460,7 @@ defmodule CinemaWeb.ConfigLive do
             <span :if={@renaming != library.id} class="lead">{library.name}</span>
           </div>
           <span class="muted">{kind_label(library.kind)}</span>
+          <span class="num">{@usage.ok? && size(@usage.result[library.id])}</span>
           <span class="small">
             <span class="num">{Config.display_path(Libraries.dir(library))}</span><br />
             <span class="muted num">{Config.display_path(Libraries.inbox(library))}</span>
@@ -1022,7 +1552,10 @@ defmodule CinemaWeb.ConfigLive do
     ~H"""
     <section class="section rule-2">
       <div class="section__head">
-        <h2 class="head">Trash</h2>
+        <h2 class="head">
+          Trash
+          <span :if={@entries != []} class="count">{size(Enum.sum_by(@entries, & &1.size))}</span>
+        </h2>
         <button
           :if={@entries != []}
           type="button"
@@ -1203,10 +1736,20 @@ defmodule CinemaWeb.ConfigLive do
 
         <div class="specs__group rule-4">
           <h3 class="label">Storage</h3>
-          <.spec label="Media" value={@status.media_dir} />
-          <.spec label="Database" value={@status.main_db} />
-          <.spec label="Metadata" value={@status.metadata_db} />
-          <.spec label="Images" value={@status.images} />
+          <.spec
+            :for={
+              {key, label} <- [
+                media_dir: "Media",
+                main_db: "Database",
+                metadata_db: "Metadata",
+                images: "Images",
+                cache: "Cache"
+              ]
+            }
+            label={label}
+            value={@status[key]}
+            size={@usage.ok? && size(@usage.result[key])}
+          />
         </div>
 
         <div class="specs__group rule-4">
@@ -1237,12 +1780,14 @@ defmodule CinemaWeb.ConfigLive do
   attr :label, :string, required: true
   attr :value, :any, required: true
   attr :muted, :boolean, default: false
+  attr :size, :any, default: nil, doc: "the space it takes, under the value"
 
   defp spec(assigns) do
     ~H"""
     <div class="spec">
       <dt class="small muted">{@label}</dt>
       <dd class={[is_integer(@value) && "num", @muted && "muted"]}>{@value}</dd>
+      <dd :if={@size} class="small muted num">{@size}</dd>
     </div>
     """
   end

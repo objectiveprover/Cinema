@@ -1,7 +1,8 @@
 defmodule CinemaWeb.FixMatchComponent do
   @moduledoc """
   Fix match: search TMDB for the right title and move the files over to
-  it. Tells the page with `{:fixed, title}` when done.
+  it. Tells the page with `{:fixed, title}` when done. `bare` leaves out
+  its heading, for a popup that has its own.
   """
   use CinemaWeb, :live_component
 
@@ -11,7 +12,12 @@ defmodule CinemaWeb.FixMatchComponent do
   @impl true
   def update(assigns, socket) do
     socket = assign(socket, assigns)
-    {:ok, assign_new(socket, :results, fn -> nil end) |> assign_new(:busy, fn -> false end)}
+
+    {:ok,
+     socket
+     |> assign_new(:results, fn -> nil end)
+     |> assign_new(:busy, fn -> false end)
+     |> assign_new(:bare, fn -> false end)}
   end
 
   @impl true
@@ -47,9 +53,9 @@ defmodule CinemaWeb.FixMatchComponent do
     assigns = assign_new(assigns, :error, fn -> nil end)
 
     ~H"""
-    <section class="panel rule-3" id={@id}>
-      <h2 class="head section__head">Fix match</h2>
-      <p class="muted" style="margin-bottom: var(--space-2)">
+    <section class={!@bare && "panel rule-3"} id={@id}>
+      <h2 :if={!@bare} class="head section__head">Fix match</h2>
+      <p :if={!@bare} class="muted" style="margin-bottom: var(--space-2)">
         Choose the right title. Its information replaces this one's, and the files are renamed to match.
       </p>
       <form class="form-row" phx-submit="search" phx-target={@myself}>

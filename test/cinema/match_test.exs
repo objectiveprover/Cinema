@@ -70,6 +70,47 @@ defmodule Cinema.MatchTest do
     end
   end
 
+  describe "rank_search" do
+    defp terror_candidates do
+      [
+        {75_191, "The Terror"},
+        {245_703, "The Terror: Devil in Silver"},
+        {1, "Terror"},
+        {2, "Terror Tract"},
+        {3, "Terror Train"},
+        {4, "Terror Lake"},
+        {5, "Night Terror"},
+        {6, "Terror Bay"},
+        {7, "Terror Isle"},
+        {8, "Terror Hunt"},
+        {9, "Terror Zone"}
+      ]
+      |> Enum.map(fn {id, name} ->
+        %Match.Candidate{tmdb_id: id, title: name, original_title: name}
+      end)
+    end
+
+    test "a title starting with what was typed comes right after exact ones" do
+      ids = terror_candidates() |> Match.rank_search("the terror", nil) |> Enum.map(& &1.tmdb_id)
+      assert Enum.take(ids, 3) |> Enum.sort() == [1, 75_191, 245_703]
+
+      # The plain ranking (matching by name alone) leaves it out of the first 8.
+      plain = terror_candidates() |> Match.rank("the terror", nil) |> Enum.map(& &1.tmdb_id)
+      refute 245_703 in Enum.take(plain, 8)
+    end
+
+    test "words in the middle of a title count too, but not parts of words" do
+      ranked =
+        [
+          %Match.Candidate{tmdb_id: 1, title: "Night Terror"},
+          %Match.Candidate{tmdb_id: 2, title: "Terrorists"}
+        ]
+        |> Match.rank_search("terror", nil)
+
+      assert hd(ranked).tmdb_id == 1
+    end
+  end
+
   test "absolute numbers count through the regular seasons" do
     order = Match.regular_order([{2, 1}, {2, 2}, {0, 1}, {1, 2}, {1, 1}, {2, 3}])
     assert Match.absolute_to_episode(1, order) == {1, 1}

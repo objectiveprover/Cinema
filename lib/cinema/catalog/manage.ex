@@ -6,7 +6,7 @@ defmodule Cinema.Catalog.Manage do
   """
   import Ecto.Query
   alias Cinema.{FS, Libraries, Naming, Repo}
-  alias Cinema.Catalog.{MediaFile, Movie, Show, Store}
+  alias Cinema.Catalog.{MediaFile, Movie, SeasonSource, Show, Store}
   alias Cinema.Import.{Kind, Movies, Shows}
   alias Cinema.Progress
 
@@ -110,8 +110,12 @@ defmodule Cinema.Catalog.Manage do
 
   def fix_match(%Show{} = show, tmdb_id) do
     show = Repo.preload(show, :library)
+    sources = SeasonSource.for_show(show)
 
-    with {:ok, target} <- Shows.catalogue(show.library, tmdb_id, force: true),
+    # The new show keeps the type and the seasons taken from other entries.
+    with {:ok, target} <- Shows.catalogue(show.library, tmdb_id, force: true, sources: sources),
+         :ok <- SeasonSource.copy(sources, target),
+         {:ok, target} <- Repo.update(Ecto.Changeset.change(target, kind: show.kind)),
          files =
            Repo.all(
              from f in MediaFile, where: f.show_id == ^show.id, preload: [:subtitles, :episodes]

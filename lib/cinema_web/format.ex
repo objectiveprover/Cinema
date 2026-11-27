@@ -11,8 +11,10 @@ defmodule CinemaWeb.Format do
   def seconds(nil), do: nil
   def seconds(s), do: runtime(max(round(s / 60), 1))
 
-  @doc "Bytes as `1.4 GB`."
+  @doc "Bytes as `1.4 GB` (or TB, MB, kB)."
   def size(nil), do: nil
+  def size(0), do: "0 kB"
+  def size(b) when b >= 1_000_000_000_000, do: "#{Float.round(b / 1_000_000_000_000, 1)} TB"
   def size(b) when b >= 1_000_000_000, do: "#{Float.round(b / 1_000_000_000, 1)} GB"
   def size(b) when b >= 1_000_000, do: "#{round(b / 1_000_000)} MB"
   def size(b), do: "#{max(round(b / 1000), 1)} kB"
@@ -40,6 +42,16 @@ defmodule CinemaWeb.Format do
   @doc "A season's name: `Season 1`, or `Specials`."
   def season(0), do: "Specials"
   def season(n), do: "Season #{n}"
+
+  @doc """
+  A season's heading in a show of type `kind`: an anthology's season with
+  its own name is `Season 3: Devil in Silver`; otherwise as `season/1`.
+  """
+  def season_title(kind, n, name) do
+    if kind == "anthology" and n != 0 and name not in [nil, ""] and name != season(n),
+      do: "#{season(n)}: #{name}",
+      else: season(n)
+  end
 
   @doc "An image URL at `size`, or nil."
   def image(nil, _size), do: nil

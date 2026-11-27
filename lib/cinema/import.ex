@@ -6,6 +6,7 @@ defmodule Cinema.Import do
   """
   import Ecto.Query
   alias Cinema.{Match, Repo, TMDB}
+  alias Cinema.Catalog.{SeasonSource, ShowKind}
   alias Cinema.Import.{Item, Job}
 
   @active ~w(waiting processing)
@@ -130,11 +131,33 @@ defmodule Cinema.Import do
 
   @doc "Uses one show for every video of a TV release not matched yet."
   def choose_show(%Item{} = item, tmdb_id) do
+    paths = for file <- item.files, file["status"] != "matched", do: file["path"]
+    choose_show(item, paths, tmdb_id)
+  end
+
+  @doc "Uses the show `tmdb_id` for the videos at `paths` of a TV release, then tries it again."
+  def choose_show(%Item{} = item, paths, tmdb_id) do
     manual =
-      item.files
-      |> Enum.reject(&(&1["status"] == "matched"))
-      |> Enum.reduce(item.manual, fn file, acc ->
-        Map.update(acc, file["path"], %{"tmdb_id" => tmdb_id}, &Map.put(&1, "tmdb_id", tmdb_id))
+      Enum.reduce(paths, item.manual, fn path, acc ->
+        Map.update(acc, path, %{"tmdb_id" => tmdb_id}, &Map.put(&1, "tmdb_id", tmdb_id))
+      end)
+
+    restart(item, %{manual: manual})
+  end
+
+  @doc """
+  Moves videos of a TV release to other seasons of the show `tmdb_id`
+  (`moves` is `%{path => season}`); each keeps its episode number. Then
+  tries the release again.
+  """
+  def move_to_seasons(%Item{} = item, moves, tmdb_id) do
+    manual =
+      Enum.reduce(moves, item.manual, fn {path, season}, acc ->
+        choice = %{"tmdb_id" => tmdb_id, "season" => season}
+
+        Map.update(acc, path, choice, fn old ->
+          old |> Map.drop(~w(extra title)) |> Map.merge(choice)
+        end)
       end)
 
     restart(item, %{manual: manual})
@@ -224,9 +247,78 @@ defmodule Cinema.Import do
     end
   end
 
+  @doc "The TMDB id of `library`'s show named `title` (normalized), if it has one."
+  def show_id_by_title(library_id, title) do
+    sort_name = Match.normalize(title)
+
+    Repo.one(
+      from s in Cinema.Catalog.Show,
+        where: s.library_id == ^library_id and s.sort_name == ^sort_name,
+        select: s.tmdb_id,
+        limit: 1
+    )
+  end
+
   @doc "The catalogued show `tmdb_id` in `library`, if any."
   def show(library, tmdb_id),
     do: Repo.get_by(Cinema.Catalog.Show, library_id: library.id, tmdb_id: tmdb_id)
+
+  @doc """
+  Sets the type of the show `tmdb_id` (see `Cinema.Catalog.ShowKind`),
+  cataloguing it first if the library doesn't have it yet.
+  """
+  def set_show_kind(library, tmdb_id, kind) do
+    with true <- ShowKind.valid?(kind) || {:error, "Unknown type."},
+         {:ok, show} <- ensure_show(library, tmdb_id) do
+      Cinema.Catalog.set_show_kind(show, kind)
+    end
+  end
+
+  @doc """
+  Takes season `season` of the show `tmdb_id` (in `library`) from season
+  `source_season` of the TMDB show `source_id`. The season's videos,
+  `files` (`[{item, [path]}]`), are matched to the show `tmdb_id` (even
+  if one was chosen by hand before) and their releases tried again.
+  """
+  def set_season_source(library, tmdb_id, season, source_id, source_season, files) do
+    with {:ok, show} <- ensure_show(library, tmdb_id),
+         {:ok, details} <- TMDB.tv(source_id) do
+      source_name = Cinema.Naming.display_title(details["original_name"], details["name"])
+      name = SeasonSource.season_name(show.name, source_name)
+      {:ok, _} = SeasonSource.put(show, season, source_id, source_season, name)
+      Enum.each(files, fn {item, paths} -> choose_show(get!(item.id), paths, tmdb_id) end)
+      {:ok, show}
+    else
+      {:error, message} when is_binary(message) -> {:error, message}
+      error -> Cinema.Import.Run.tmdb_error(error)
+    end
+  end
+
+  @doc "The regular seasons of the TMDB show `tmdb_id`: `%{number, name, episode_count, year}`."
+  def tmdb_seasons(tmdb_id) do
+    case TMDB.tv(tmdb_id) do
+      {:ok, details} ->
+        {:ok,
+         for %{"season_number" => n} = s <- details["seasons"] || [], n > 0 do
+           %{
+             number: n,
+             name: s["name"],
+             episode_count: s["episode_count"],
+             year: s["air_date"] && String.slice(s["air_date"], 0, 4)
+           }
+         end}
+
+      error ->
+        Cinema.Import.Run.tmdb_error(error)
+    end
+  end
+
+  defp ensure_show(library, tmdb_id) do
+    case show(library, tmdb_id) do
+      nil -> Cinema.Import.Shows.catalogue(library, tmdb_id)
+      show -> {:ok, show}
+    end
+  end
 
   @doc "For a release held as a duplicate: `replace`, `keep_both` or `discard`."
   def decide(%Item{status: "duplicate"} = item, decision)
@@ -250,7 +342,7 @@ defmodule Cinema.Import do
 
     case result do
       {:ok, %{"results" => results}} ->
-        {:ok, results |> Enum.map(&Match.candidate/1) |> Match.rank(query, year)}
+        {:ok, results |> Enum.map(&Match.candidate/1) |> Match.rank_search(query, year)}
 
       error ->
         Cinema.Import.Run.tmdb_error(error)

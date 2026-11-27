@@ -91,6 +91,36 @@ defmodule CinemaWeb.PagesTest do
       assert Progress.get("episode", Catalog.episode(dark.id, 1, 2).id).finished
     end
 
+    test "a show's Edit popup sets its type; an anthology names its seasons",
+         %{conn: conn, dark: dark} do
+      season = Repo.get_by!(Cinema.Catalog.Season, show_id: dark.id, season_number: 1)
+      Repo.update!(Ecto.Changeset.change(season, name: "Origins"))
+
+      {:ok, view, html} = live(conn, ~p"/shows/#{dark.id}/s/1/e/1")
+      refute html =~ "Anthology"
+      refute html =~ "Fix match"
+      assert html =~ "Season 1</h2>"
+
+      html = view |> element("button", "Edit") |> render_click()
+      assert html =~ ~s(id="show-edit")
+      assert html =~ "Refresh from TMDB"
+      assert html =~ "Move to the trash"
+
+      view |> element("#show-edit button.pick", "Anthology") |> render_click()
+      assert Repo.reload!(dark).kind == "anthology"
+
+      html = render(view)
+      refute html =~ ~s(id="show-edit")
+      assert html =~ "Anthology"
+      assert html =~ "Season 1: Origins"
+
+      # Fixing the match happens in the same popup.
+      view |> element("button", "Edit") |> render_click()
+      html = view |> element("#show-edit button", "Choose another title") |> render_click()
+      assert html =~ ~s(id="show-fix")
+      assert has_element?(view, "#fix-match form")
+    end
+
     test "fix match from a movie page", %{conn: conn} do
       heat = Repo.get_by!(Movie, tmdb_id: 949)
       {:ok, view, _} = live(conn, ~p"/movies/#{heat.id}")

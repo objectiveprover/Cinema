@@ -7,7 +7,7 @@ defmodule CinemaWeb.ShowLive do
   use CinemaWeb, :live_view
 
   alias Cinema.{Catalog, Progress}
-  alias Cinema.Catalog.Manage
+  alias Cinema.Catalog.{Manage, ShowKind}
   import CinemaWeb.MovieLive, only: [cell: 1, extra_label: 1]
 
   @impl true
@@ -21,7 +21,13 @@ defmodule CinemaWeb.ShowLive do
           show ->
             {:ok,
              socket
-             |> assign(show: show, page_title: show.name, fixing: false, subtitling: false)
+             |> assign(
+               show: show,
+               page_title: show.name,
+               editing: nil,
+               fixing: false,
+               subtitling: false
+             )
              |> subscribe()
              |> load()}
         end
@@ -183,13 +189,31 @@ defmodule CinemaWeb.ShowLive do
 
   def handle_event("cancel_next", _, socket), do: {:noreply, cancel_countdown(socket)}
 
-  def handle_event("fix", _, socket), do: {:noreply, update(socket, :fixing, &(!&1))}
+  # The Edit popup: the show's type, fixing the match, refreshing, removing.
+  def handle_event("edit", _, socket), do: {:noreply, assign(socket, :editing, :menu)}
+
+  def handle_event("close_edit", _, socket),
+    do: {:noreply, assign(socket, editing: nil, fixing: false)}
+
+  def handle_event("fix", _, socket), do: {:noreply, assign(socket, editing: :fix, fixing: true)}
+
+  def handle_event("set_kind", %{"kind" => kind}, socket) do
+    case Catalog.set_show_kind(socket.assigns.show, kind) do
+      {:ok, _} -> {:noreply, socket |> assign(:editing, nil) |> load()}
+      {:error, message} -> {:noreply, put_flash(socket, :error, inspect(message))}
+    end
+  end
+
   def handle_event("subtitles", _, socket), do: {:noreply, update(socket, :subtitling, &(!&1))}
 
   def handle_event("refresh", _, socket) do
     case Manage.refresh(socket.assigns.show) do
       {:ok, _} ->
-        {:noreply, socket |> put_flash(:info, "Information refreshed from TMDB.") |> load()}
+        {:noreply,
+         socket
+         |> assign(:editing, nil)
+         |> put_flash(:info, "Information refreshed from TMDB.")
+         |> load()}
 
       {:error, message} ->
         {:noreply, put_flash(socket, :error, message)}
@@ -311,19 +335,15 @@ defmodule CinemaWeb.ShowLive do
               watched={all_finished?(@progress, all_ids(@seasons))}
               label=" show"
             />
-            <button type="button" class="button" phx-click="fix">Fix match</button>
-            <button type="button" class="button" phx-click="refresh">Refresh information</button>
-            <button
-              type="button"
-              class="button"
-              phx-click="remove"
-              data-confirm={"Move #{@show.name} and all its files to the trash?"}
-            >
-              Remove
-            </button>
+            <button type="button" class="button" phx-click="edit">Edit</button>
           </div>
         </div>
         <dl class="about__specs cells">
+          <.cell
+            :if={@show.kind != ShowKind.default()}
+            label="Type"
+            value={ShowKind.label(@show.kind)}
+          />
           <.cell label="First aired" value={date(@show.first_air_date)} />
           <.cell label="Status" value={@show.status} />
           <.cell label="Rated" value={@show.certification} />
@@ -335,12 +355,60 @@ defmodule CinemaWeb.ShowLive do
         </dl>
       </section>
 
-      <.live_component
-        :if={@fixing}
-        module={CinemaWeb.FixMatchComponent}
-        id="fix-match"
-        title={@show}
-      />
+      <.modal :if={@editing == :menu} id="show-edit" title="Edit" on_close="close_edit">
+        <:subtitle>{@show.name}</:subtitle>
+        <div class="modal__body">
+          <.modal_row label="Type">
+            <div class="picks">
+              <button
+                :for={{value, label} <- ShowKind.all()}
+                type="button"
+                class="pick"
+                phx-click="set_kind"
+                phx-value-kind={value}
+                disabled={value == @show.kind}
+              >
+                <span class="pick__name">{label}</span>
+                <span class="small muted">{if value == @show.kind, do: "Current"}</span>
+              </button>
+            </div>
+            <p class="field__hint">
+              An anthology's seasons can each come from their own TMDB entry, and show their names.
+            </p>
+          </.modal_row>
+          <.modal_row label="Match">
+            <button type="button" class="button" phx-click="fix">Choose another title…</button>
+          </.modal_row>
+          <.modal_row label="Information">
+            <button type="button" class="button" phx-click="refresh">Refresh from TMDB</button>
+          </.modal_row>
+          <.modal_row label="Remove">
+            <button
+              type="button"
+              class="button"
+              phx-click="remove"
+              data-confirm={"Move #{@show.name} and all its files to the trash?"}
+            >
+              Move to the trash
+            </button>
+          </.modal_row>
+        </div>
+        <div class="modal__actions">
+          <button type="button" class="link-button" phx-click="close_edit">Close</button>
+        </div>
+      </.modal>
+
+      <.modal :if={@editing == :fix} id="show-fix" title="Fix match" on_close="close_edit">
+        <:subtitle>
+          Choose the right title. Its information replaces this one's, and the files are renamed to match.
+        </:subtitle>
+        <div class="modal__body">
+          <.live_component module={CinemaWeb.FixMatchComponent} id="fix-match" title={@show} bare />
+        </div>
+        <div class="modal__actions">
+          <button type="button" class="link-button" phx-click="close_edit">Cancel</button>
+        </div>
+      </.modal>
 
       <section
         :for={%{season: season, episodes: episodes} <- @seasons}
@@ -348,7 +416,7 @@ defmodule CinemaWeb.ShowLive do
         id={"season-#{season.season_number}"}
       >
         <div class="section__head">
-          <h2 class="head">{season(season.season_number)}</h2>
+          <h2 class="head">{season_title(@show.kind, season.season_number, season.name)}</h2>
           <.watched_button
             ids={available_ids(episodes)}
             watched={all_finished?(@progress, available_ids(episodes))}
@@ -381,8 +449,10 @@ defmodule CinemaWeb.ShowLive do
         <ul class="list">
           <li :for={extra <- @extras}>
             <span class="small muted">
-              {extra_label(extra.extra_kind)}<span :if={extra.season_number}> · {season(
-                extra.season_number
+              {extra_label(extra.extra_kind)}<span :if={extra.season_number}> · {season_title(
+                @show.kind,
+                extra.season_number,
+                season_name(@seasons, extra.season_number)
               )}</span>
             </span>
             <span>{extra.title}</span>
@@ -502,6 +572,9 @@ defmodule CinemaWeb.ShowLive do
       |> then(&if(episode.episode_number in &1, do: &1, else: [episode.episode_number]))
 
   defp episode_numbers(episode, _), do: [episode.episode_number]
+
+  defp season_name(seasons, n),
+    do: Enum.find_value(seasons, fn %{season: s} -> s.season_number == n && s.name end)
 
   defp available_ids(episodes), do: for({e, file} <- episodes, file, do: e.id)
   defp all_ids(seasons), do: Enum.flat_map(seasons, &available_ids(&1.episodes))

@@ -52,20 +52,48 @@ defmodule Cinema.Match do
   defp year(_), do: nil
 
   @doc "Candidates scored against `title` and `year`, best first."
-  def rank(candidates, title, year) do
+  def rank(candidates, title, year), do: rank_by(candidates, title, year, &similarity/2)
+
+  @doc """
+  Candidates scored against what the user typed, best first. Like `rank/3`,
+  but a title that starts with the words typed ("The Terror: Devil in
+  Silver" for "the terror") or contains them ranks close to an exact one,
+  so a search for a show finds its spin-offs and separately listed
+  seasons. Matching by name alone keeps `rank/3`.
+  """
+  def rank_search(candidates, query, year),
+    do: rank_by(candidates, query, year, &max(similarity(&1, &2), containment(&1, &2)))
+
+  defp rank_by(candidates, title, year, alike) do
     candidates
-    |> Enum.map(&%{&1 | score: score(&1, title, year)})
+    |> Enum.map(&%{&1 | score: score(&1, title, year, alike)})
     |> Enum.sort_by(&{-&1.score, -&1.popularity})
   end
 
-  defp score(c, title, year) do
+  defp score(c, title, year, alike) do
     name =
       [c.title, c.original_title]
       |> Enum.reject(&is_nil/1)
-      |> Enum.map(&similarity(&1, title))
+      |> Enum.map(&alike.(&1, title))
       |> Enum.max(fn -> 0.0 end)
 
     name * 0.8 + year_score(c.year, year)
+  end
+
+  # How well `title` holds the whole of `query`, as words. Starting with
+  # exactly what was typed, article and all, counts most: "The Terror: …"
+  # comes before "Terror Train" for "the terror".
+  defp containment(title, query) do
+    {t, q} = {normalize(title), normalize(query)}
+    {tw, qw} = {words(title), words(query)}
+
+    cond do
+      q == "" -> 0.0
+      String.starts_with?(tw <> " ", qw <> " ") -> 0.95
+      String.starts_with?(t <> " ", q <> " ") -> 0.9
+      String.contains?(" " <> t <> " ", " " <> q <> " ") -> 0.85
+      true -> 0.0
+    end
   end
 
   defp year_score(_, nil), do: 0.15
@@ -109,7 +137,12 @@ defmodule Cinema.Match do
   @doc "Lowercase, no accents or punctuation, `&` as `and`, no leading article."
   def normalize(nil), do: ""
 
-  def normalize(text) do
+  def normalize(text), do: text |> words() |> String.replace(~r/^(the|a|an) /, "")
+
+  # `normalize/1` keeping a leading article.
+  defp words(nil), do: ""
+
+  defp words(text) do
     text
     |> String.normalize(:nfd)
     |> String.replace(~r/\p{Mn}/u, "")
@@ -119,7 +152,6 @@ defmodule Cinema.Match do
     |> String.replace(~r/[^\p{L}\p{N}]+/u, " ")
     |> join_initials()
     |> String.trim()
-    |> String.replace(~r/^(the|a|an) /, "")
   end
 
   # "s w a t" and "S.W.A.T." both become "swat".

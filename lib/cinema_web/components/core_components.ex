@@ -67,4 +67,20 @@ defmodule CinemaWeb.CoreComponents do
     </script>
     """
   end
+
+  @doc """
+  One option of a popup: a label on the left, its controls on the right,
+  a line between options. Popups hold a page's actions as these rows.
+  """
+  attr :label, :string, required: true
+  slot :inner_block, required: true
+
+  def modal_row(assigns) do
+    ~H"""
+    <div class="modal-row">
+      <p class="label">{@label}</p>
+      <div class="modal-row__body">{render_slot(@inner_block)}</div>
+    </div>
+    """
+  end
 end

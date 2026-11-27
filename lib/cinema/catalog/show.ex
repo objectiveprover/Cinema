@@ -23,6 +23,8 @@ defmodule Cinema.Catalog.Show do
     field :logo_path, :string
     field :imdb_id, :string
     field :dir_path, :string
+    # See Cinema.Catalog.ShowKind; set by the user, never by a refresh.
+    field :kind, :string, default: "standard"
     field :added_at, :utc_datetime
     field :last_added_at, :utc_datetime
     has_many :seasons, Cinema.Catalog.Season

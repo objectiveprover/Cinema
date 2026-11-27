@@ -25,7 +25,20 @@ defmodule Cinema.FakeTMDB do
       "first_air_date" => "2013-04-07",
       "seasons" => %{1 => 3, 2 => 2}
     },
-    30_983 => %{"name" => "Detective Conan", "original_name" => "名探偵コナン", "first_air_date" => "1996-01-08", "seasons" => %{1 => 2, 2 => 2}, "absolute_group" => "grp-conan"}
+    30_983 => %{"name" => "Detective Conan", "original_name" => "名探偵コナン", "first_air_date" => "1996-01-08", "seasons" => %{1 => 2, 2 => 2}, "absolute_group" => "grp-conan"},
+    # An anthology whose third season TMDB lists as a show of its own, and
+    # enough "Terror" titles to push that one down a plain ranking.
+    75_191 => %{"name" => "The Terror", "original_name" => "The Terror", "first_air_date" => "2018-03-25", "seasons" => %{1 => 2, 2 => 2}},
+    245_703 => %{"name" => "The Terror: Devil in Silver", "original_name" => "The Terror: Devil in Silver", "first_air_date" => "2026-05-07", "seasons" => %{1 => 2}},
+    90_001 => %{"name" => "Terror", "original_name" => "Terror", "first_air_date" => "2001-01-01", "seasons" => %{1 => 1}},
+    90_002 => %{"name" => "Terror Tract", "original_name" => "Terror Tract", "first_air_date" => "2002-01-01", "seasons" => %{1 => 1}},
+    90_003 => %{"name" => "Terror Train", "original_name" => "Terror Train", "first_air_date" => "2003-01-01", "seasons" => %{1 => 1}},
+    90_004 => %{"name" => "Terror Lake", "original_name" => "Terror Lake", "first_air_date" => "2004-01-01", "seasons" => %{1 => 1}},
+    90_005 => %{"name" => "Night Terror", "original_name" => "Night Terror", "first_air_date" => "2005-01-01", "seasons" => %{1 => 1}},
+    90_006 => %{"name" => "Terror Bay", "original_name" => "Terror Bay", "first_air_date" => "2006-01-01", "seasons" => %{1 => 1}},
+    90_007 => %{"name" => "Terror Isle", "original_name" => "Terror Isle", "first_air_date" => "2007-01-01", "seasons" => %{1 => 1}},
+    90_008 => %{"name" => "Terror Hunt", "original_name" => "Terror Hunt", "first_air_date" => "2008-01-01", "seasons" => %{1 => 1}},
+    90_009 => %{"name" => "Terror Zone", "original_name" => "Terror Zone", "first_air_date" => "2009-01-01", "seasons" => %{1 => 1}}
   }
 
   def movies, do: @movies

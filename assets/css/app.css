@@ -466,7 +466,7 @@ textarea {
 }
 
 .row--library {
-  grid-template-columns: 3fr 2fr 4fr auto;
+  grid-template-columns: 3fr 2fr 1fr 4fr auto;
   align-items: baseline;
 }
 
@@ -525,6 +525,10 @@ textarea {
 
 .video__path {
   overflow-wrap: anywhere;
+}
+
+.video__end {
+  text-align: right;
 }
 
 .candidates {
@@ -653,6 +657,141 @@ body:has(.modal[open]) {
   content: " · in the library";
   color: var(--grey);
   font-size: var(--t-small);
+}
+
+/* A popup's options: label left, controls right, a line between them. */
+.modal-row {
+  display: grid;
+  grid-template-columns: 9rem minmax(0, 1fr);
+  gap: var(--space-1) var(--gutter);
+  padding-block: var(--space-2);
+  border-top: var(--border) solid var(--ink);
+}
+
+.modal-row > .label {
+  padding-top: 0.2rem;
+}
+
+.modal-row__body > * + * {
+  margin-top: var(--space-1);
+}
+
+@media (max-width: 900px) {
+  .modal-row {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* A list to pick one from: each line is a button. */
+.picks {
+  display: grid;
+}
+
+.pick {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--space-2);
+  align-items: baseline;
+  width: 100%;
+  padding-block: var(--space-1);
+  border: 0;
+  border-bottom: var(--border) solid var(--grey-light);
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.pick--poster {
+  grid-template-columns: 3rem minmax(0, 1fr) auto;
+  align-items: center;
+}
+
+.pick--poster img,
+.pick--poster .poster-blank {
+  width: 3rem;
+  aspect-ratio: 2 / 3;
+  object-fit: cover;
+  background: var(--wash);
+}
+
+.pick:hover .pick__name {
+  text-decoration: underline;
+  text-decoration-thickness: var(--rule-4);
+  text-underline-offset: 0.2em;
+}
+
+.pick:disabled {
+  color: var(--grey);
+  cursor: default;
+}
+
+.pick:disabled .pick__name {
+  text-decoration: none;
+}
+
+/* ---- Needs attention: TV releases by series, then season ------------- */
+
+/* A series listed once, its seasons under it. */
+.attention-section {
+  padding-top: var(--space-2);
+  margin-top: var(--space-4);
+}
+
+.attention-show__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.attention-season {
+  margin-top: var(--space-2);
+}
+
+.attention-season__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding-block: var(--space-1);
+}
+
+.attention-season__title {
+  font-size: var(--t-body);
+  font-weight: 600;
+}
+
+/* A season's episode in its Edit popup, with where it moves to. */
+.episode-move {
+  padding-block: var(--space-1);
+  border-bottom: var(--border) solid var(--grey-light);
+}
+
+.episode-move__line {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--space-2);
+  align-items: baseline;
+}
+
+.episode-move__line .video__path {
+  display: block;
+}
+
+.episode-move__targets {
+  margin-top: var(--space-1);
+  padding-left: var(--space-3);
+}
+
+.field--inline {
+  display: flex;
+  flex-direction: row;
+  align-items: baseline;
+  gap: var(--space-1);
 }
 
 /* ---- Tiles: a poster (or still) with its title under it -------------- */

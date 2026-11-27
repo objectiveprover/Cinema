@@ -219,6 +219,76 @@ defmodule Cinema.ImportTest do
     end
   end
 
+  describe "an anthology's season listed on TMDB as a show of its own" do
+    @terror "The Terror (2018) {tmdb-75191}"
+
+    test "becomes that season of the show, named after the entry, and stays on refresh" do
+      drop("TV Shows", [
+        {"#{@terror}/The.Terror.S03E01.mkv", :video},
+        {"#{@terror}/The.Terror.S03E02.mkv", :video}
+      ])
+
+      item = import!("TV Shows", @terror)
+      assert item.status == "needs_match"
+      assert Enum.all?(item.files, &(&1["not_listed"] and &1["season"] == 3))
+
+      library = library("TV Shows")
+      assert {:ok, %Show{kind: "anthology"}} = Import.set_show_kind(library, 75_191, "anthology")
+      paths = Enum.map(item.files, & &1["path"])
+
+      assert {:ok, _} =
+               Import.set_season_source(library, 75_191, 3, 245_703, 1, [{item, paths}])
+
+      item = Run.run(Import.get!(item.id))
+      assert item.status == "done", inspect(Map.take(item, [:status, :message, :files]))
+
+      assert library_files("TV Shows") == [
+               "#{@terror}/Season 03/The Terror (2018) - S03E01 - Title 1x1.mkv",
+               "#{@terror}/Season 03/The Terror (2018) - S03E02.mkv"
+             ]
+
+      show = Repo.get_by!(Show, tmdb_id: 75_191)
+      season = Repo.get_by!(Cinema.Catalog.Season, show_id: show.id, season_number: 3)
+      assert season.name == "Devil in Silver"
+
+      episode = Cinema.Catalog.episode(show.id, 3, 1)
+      assert episode.still_path == "/s245703-1-1.jpg"
+
+      # Its own seasons are still read from the show.
+      assert Cinema.Catalog.episode(show.id, 1, 1).still_path == "/s75191-1-1.jpg"
+
+      # The entry's episode details and images are fetched along with the show's.
+      assert Repo.exists?(
+               from j in Oban.Job,
+                 where:
+                   j.worker == "Cinema.Import.EpisodeDetails" and
+                     fragment("json_extract(?, '$.tmdb_id')", j.args) == 245_703
+             )
+
+      # Subtitles for it are searched for under the entry.
+      assert Cinema.Catalog.SeasonSource.target(show, 3) == {245_703, 1}
+      assert Cinema.Catalog.SeasonSource.target(show, 1) == {75_191, 1}
+
+      assert {:ok, _} = Cinema.Catalog.Manage.refresh(show)
+
+      assert Repo.get_by!(Cinema.Catalog.Season, show_id: show.id, season_number: 3).name ==
+               "Devil in Silver"
+
+      assert Cinema.Catalog.episode(show.id, 3, 2).name == "Episode 2"
+    end
+
+    test "the season's name drops the show's own name" do
+      alias Cinema.Catalog.SeasonSource
+
+      assert SeasonSource.season_name("The Terror", "The Terror: Devil in Silver") ==
+               "Devil in Silver"
+
+      assert SeasonSource.season_name("The Terror", "The Terror – Infamy") == "Infamy"
+      assert SeasonSource.season_name("The Terror", "Devil in Silver") == "Devil in Silver"
+      assert SeasonSource.season_name("The Terror", "The Terror") == "The Terror"
+    end
+  end
+
   describe "marking a video as an extra" do
     test "a bonus video in a season folder joins that season's extras, with its subtitle" do
       drop("TV Shows", [

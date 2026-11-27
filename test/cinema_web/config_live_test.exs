@@ -2,7 +2,17 @@ defmodule CinemaWeb.ConfigLiveTest do
   use CinemaWeb.ConnCase
 
   alias Cinema.{Import, Libraries, Paths, Repo}
-  import Cinema.LibraryFixtures, only: [ensure_clips: 0, fresh_media: 0, imported!: 2, library: 1]
+
+  import Cinema.LibraryFixtures,
+    only: [
+      drop: 2,
+      ensure_clips: 0,
+      fresh_media: 0,
+      import!: 2,
+      imported!: 2,
+      library: 1,
+      library_files: 1
+    ]
 
   setup do
     File.rm_rf!(Paths.media_dir())
@@ -35,6 +45,31 @@ defmodule CinemaWeb.ConfigLiveTest do
     encoder = Cinema.Stream.Encoder.current()
     label = %{vaapi: "VAAPI", qsv: "Quick Sync", software: "CPU (libx264)"}[encoder]
     [{"Transcoding with", label} | Cinema.Stream.Encoder.work(encoder)]
+  end
+
+  test "the libraries, trash and storage say how much space they take", %{conn: conn} do
+    [movies, shows] = Libraries.list()
+
+    write = fn path, bytes ->
+      File.mkdir_p!(Path.dirname(path))
+      File.write!(path, :binary.copy("x", bytes))
+    end
+
+    write.(Path.join(Libraries.dir(movies), "Heat (1995)/Heat (1995).mkv"), 2_600_000)
+    write.(Path.join(Libraries.dir(shows), "Dark (2017)/Season 01/a.mkv"), 1_400_000)
+    write.(Path.join([Paths.trash_dir(), "2026-11-27 120000 Movies", "Alien.mkv"]), 7_000_000)
+
+    {:ok, view, _} = live(conn, ~p"/config/libraries")
+    html = render_async(view)
+    assert html =~ ~r/Libraries\s*<span class="count">4 MB</
+    assert html =~ ~r/<span class="num">3 MB</
+    assert html =~ ~r/<span class="num">1 MB</
+
+    {:ok, _view, html} = live(conn, ~p"/config/trash")
+    assert html =~ ~r/Trash\s*<span class="count">7 MB</
+
+    {:ok, view, _} = live(conn, ~p"/config/status")
+    assert render_async(view) =~ ~r/<dd class="small muted num">11 MB</
   end
 
   test "creating a library adds it to the list and the nav", %{conn: conn} do
@@ -126,7 +161,8 @@ defmodule CinemaWeb.ConfigLiveTest do
       {:ok, view, _} = live(conn, ~p"/config/import")
       refute has_element?(view, "dialog")
 
-      html = view |> element("button", "Mark as extra") |> render_click()
+      view |> element("button[phx-click=open_edit]") |> render_click()
+      html = view |> element("#edit-modal button", "Mark as extra") |> render_click()
       assert html =~ ~s(id="extra-modal")
       assert html =~ "Beyond the Book - Season Two"
       assert html =~ "Season 00/Other/Beyond the Book - Season Two.mkv"
@@ -141,7 +177,8 @@ defmodule CinemaWeb.ConfigLiveTest do
       view |> render_hook("close_modal", %{})
       refute has_element?(view, "dialog")
 
-      view |> element("button", "Mark as extra") |> render_click()
+      view |> element("button[phx-click=open_edit]") |> render_click()
+      view |> element("#edit-modal button", "Mark as extra") |> render_click()
 
       view
       |> form("#extra-modal form", %{"extra" => "featurette", "title" => "Book talk"})
@@ -189,7 +226,7 @@ defmodule CinemaWeb.ConfigLiveTest do
                Import.get!(item.id)
     end
 
-    test "an episode is picked from the show's list, the guess ticked", %{conn: conn} do
+    test "a file is moved to another season from Edit, keeping its episode number", %{conn: conn} do
       item =
         held("TV Shows", [
           %{
@@ -197,6 +234,7 @@ defmodule CinemaWeb.ConfigLiveTest do
             "path" => "Dark (2017)/Dark.S01E09.mkv",
             "status" => "unmatched",
             "tmdb_id" => 70_523,
+            "season" => 1,
             "not_listed" => true,
             "reason" => "TMDB doesn't list S01E09 for Dark.",
             "guess" => %{"title" => "Dark", "season" => 1, "episodes" => [2]}
@@ -205,18 +243,247 @@ defmodule CinemaWeb.ConfigLiveTest do
 
       {:ok, view, html} = live(conn, ~p"/config/import")
       assert html =~ "Not on TMDB"
+      refute html =~ "Choose episode"
 
-      html = view |> element("button", "Choose episode") |> render_click()
-      assert html =~ "Title 1x3"
-      assert has_element?(view, "#episode-modal input[value='1:2'][checked]")
-      assert has_element?(view, "#episode-modal .choice--present input[value='1:1']")
+      html = view |> element("button[phx-click=open_edit]") |> render_click()
+      assert html =~ ~s(id="edit-modal")
+      assert has_element?(view, "#edit-modal button.pick[disabled]", "Season 1")
+      assert has_element?(view, "#edit-modal button.pick", "Specials")
 
-      view
-      |> form("#episode-modal form", %{"episodes" => ["1:2", "1:3"]})
-      |> render_submit()
+      view |> element("#edit-modal button.pick", "Season 2") |> render_click()
+      refute has_element?(view, "dialog")
 
       assert %{manual: %{"Dark (2017)/Dark.S01E09.mkv" => choice}} = Import.get!(item.id)
-      assert choice == %{"tmdb_id" => 70_523, "season" => 1, "episodes" => [2, 3]}
+      assert choice == %{"tmdb_id" => 70_523, "season" => 2}
+    end
+
+    test "every season lists all its files, matched ones too",
+         %{conn: conn} do
+      video = fn path, season, extra ->
+        Map.merge(
+          %{
+            "type" => "video",
+            "path" => "Dark (2017)/#{path}",
+            "tmdb_id" => 70_523,
+            "season" => season,
+            "guess" => %{"title" => "Dark", "season" => season, "episodes" => [1]}
+          },
+          extra
+        )
+      end
+
+      held("TV Shows", [
+        video.("Dark.S01E01.mkv", 1, %{
+          "status" => "matched",
+          "episode_label" => "S01E01 · Title 1x1"
+        }),
+        video.("Dark.S01E09.mkv", 1, %{"status" => "unmatched", "reason" => "Not listed."}),
+        video.("Dark.S02E01.mkv", 2, %{
+          "status" => "matched",
+          "episode_label" => "S02E01 · Title 2x1"
+        })
+      ])
+
+      {:ok, view, html} = live(conn, ~p"/config/import")
+      assert html =~ "S01E01 · Title 1x1"
+      assert html =~ "Dark (2017)/Dark.S01E01.mkv"
+      assert html =~ "Dark (2017)/Dark.S01E09.mkv"
+      # A season that's all matched is listed in full too.
+      assert html =~ "S02E01 · Title 2x1"
+      assert html =~ "Dark (2017)/Dark.S02E01.mkv"
+      # Matched rows have no actions; only the one to settle can be edited.
+      assert view |> element("button[phx-click=open_edit]") |> has_element?()
+    end
+
+    test "a season's Edit moves episodes to other seasons, saved together", %{conn: conn} do
+      file = fn path, episode ->
+        %{
+          "type" => "video",
+          "path" => "Dark (2017)/#{path}",
+          "status" => "unmatched",
+          "tmdb_id" => 70_523,
+          "season" => 1,
+          "reason" => "Not listed.",
+          "guess" => %{"title" => "Dark", "season" => 1, "episodes" => [episode]}
+        }
+      end
+
+      item =
+        held("TV Shows", [
+          file.("Dark.S01E08.mkv", 8),
+          file.("Dark.S01E09.mkv", 9),
+          file.("Dark.S01E10.mkv", 10)
+        ])
+
+      {:ok, view, _} = live(conn, ~p"/config/import")
+      view |> element("button[phx-click=open_season_edit]", "Edit") |> render_click()
+      assert has_element?(view, "#season-edit-modal .modal-row", "Episodes")
+      refute has_element?(view, "#season-edit-modal button", "Save")
+
+      view
+      |> element(
+        "#season-edit-modal button[phx-value-path='Dark (2017)/Dark.S01E09.mkv']",
+        "Move"
+      )
+      |> render_click()
+
+      # Every other season of the show, not the one it's in.
+      refute has_element?(view, "#season-edit-modal button[phx-click=stage_move]", "Season 1")
+      assert has_element?(view, "#season-edit-modal button[phx-click=stage_move]", "Specials")
+
+      view
+      |> element("#season-edit-modal button[phx-click=stage_move]", "Season 2")
+      |> render_click()
+
+      assert has_element?(view, "#season-edit-modal", "To Season 2")
+
+      view
+      |> element(
+        "#season-edit-modal button[phx-value-path='Dark (2017)/Dark.S01E10.mkv']",
+        "Move"
+      )
+      |> render_click()
+
+      view
+      |> element("#season-edit-modal button[phx-click=stage_move]", "Season 2")
+      |> render_click()
+
+      view |> element("#season-edit-modal button", "Save") |> render_click()
+      refute has_element?(view, "dialog")
+
+      manual = Import.get!(item.id).manual
+      assert manual["Dark (2017)/Dark.S01E09.mkv"] == %{"tmdb_id" => 70_523, "season" => 2}
+      assert manual["Dark (2017)/Dark.S01E10.mkv"] == %{"tmdb_id" => 70_523, "season" => 2}
+      refute Map.has_key?(manual, "Dark (2017)/Dark.S01E08.mkv")
+    end
+
+    test "a show is listed once, with its type, over all its releases", %{conn: conn} do
+      terror = fn season ->
+        %{
+          "type" => "video",
+          "path" => "The Terror S0#{season}/The.Terror.S0#{season}E09.mkv",
+          "status" => "unmatched",
+          "tmdb_id" => 75_191,
+          "season" => season,
+          "reason" => "Not listed.",
+          "guess" => %{"title" => "The Terror", "season" => season, "episodes" => [9]}
+        }
+      end
+
+      for {name, season} <- [{"The Terror S01", 1}, {"The Terror S02", 2}] do
+        {:ok, item} = Import.enqueue_release(library("TV Shows"), name, "fp-#{season}")
+
+        Repo.update!(Ecto.Changeset.change(item, status: "needs_match", files: [terror.(season)]))
+      end
+
+      {:ok, view, html} = live(conn, ~p"/config/import")
+      assert html =~ "The Terror S01/The.Terror.S01E09.mkv"
+      assert html =~ "The Terror S02/The.Terror.S02E09.mkv"
+      assert view |> element("select[name=kind]") |> has_element?()
+      assert html |> String.split(~s(name="kind")) |> length() == 2
+      assert html |> String.split(~s(<h3 class="release__name">The Terror</h3>)) |> length() == 2
+
+      # Two seasons, each an h4 with its Edit; no release headings between.
+      assert has_element?(view, "h4", "Season 1")
+      assert has_element?(view, "h4", "Season 2")
+      assert has_element?(view, "button[phx-click=open_season_edit][phx-value-season='1']")
+      assert has_element?(view, "button[phx-click=open_season_edit][phx-value-season='2']")
+      refute has_element?(view, ".release")
+    end
+
+    test "a season matched by hand to another entry stays in its series", %{conn: conn} do
+      file = fn path, season, tmdb_id ->
+        %{
+          "type" => "video",
+          "path" => "The Terror/#{path}",
+          "status" => "unmatched",
+          "tmdb_id" => tmdb_id,
+          "season" => season,
+          "reason" => "Not listed.",
+          "guess" => %{"title" => "The Terror", "season" => season, "episodes" => [4]}
+        }
+      end
+
+      {:ok, item} = Import.enqueue_release(library("TV Shows"), "The Terror", "fp")
+
+      Repo.update!(
+        Ecto.Changeset.change(item,
+          status: "needs_match",
+          files: [
+            file.("The.Terror.S01E04.mkv", 1, 75_191),
+            file.("The.Terror.S03E04.mkv", 3, 245_703),
+            # Its name gives no season: listed under the series, in no season.
+            %{
+              "type" => "video",
+              "path" => "The Terror/The Terror - Pilot.mkv",
+              "status" => "unmatched",
+              "tmdb_id" => 75_191,
+              "reason" => "The name doesn't say which episode this is.",
+              "guess" => %{"title" => "The Terror"}
+            }
+          ]
+        )
+      )
+
+      {:ok, view, html} = live(conn, ~p"/config/import")
+      assert html |> String.split(~s(name="kind")) |> length() == 2
+      assert has_element?(view, "#show-kind-#{library("TV Shows").id}-75191")
+      assert has_element?(view, "h4", "Season 3")
+      assert html =~ "The Terror - Pilot.mkv"
+      refute has_element?(view, "h4", "Episodes")
+
+      view |> element("button[phx-value-season='3']", "Edit") |> render_click()
+
+      view
+      |> element("#season-edit-modal button[phx-value-tmdb_id='245703']")
+      |> render_click()
+
+      # The season's file is matched to the series again, read from the entry.
+      assert %{manual: %{"The Terror/The.Terror.S03E04.mkv" => %{"tmdb_id" => 75_191}}} =
+               Import.get!(item.id)
+
+      show = Import.show(library("TV Shows"), 75_191)
+      assert Cinema.Catalog.SeasonSource.target(show, 3) == {245_703, 1}
+    end
+
+    test "an anthology's season is found as an entry of its own, then imported", %{conn: conn} do
+      terror = "The Terror (2018) {tmdb-75191}"
+
+      drop("TV Shows", [
+        {"#{terror}/The.Terror.S03E01.mkv", :video},
+        {"#{terror}/The.Terror.S03E02.mkv", :video}
+      ])
+
+      item = import!("TV Shows", terror)
+      assert item.status == "needs_match"
+
+      {:ok, view, html} = live(conn, ~p"/config/import")
+      assert html =~ "The Terror"
+      assert has_element?(view, "h4", "Season 3")
+
+      view
+      |> form("#show-kind-#{library("TV Shows").id}-75191", %{"kind" => "anthology"})
+      |> render_change()
+
+      assert Import.show(library("TV Shows"), 75_191).kind == "anthology"
+
+      html = view |> element("button[phx-click=open_season_edit]", "Edit") |> render_click()
+      assert html =~ "Edit Season 3"
+      assert has_element?(view, "#season-edit-modal .modal-row", "Find on TMDB")
+      # The show's own entry isn't offered; the one starting with its name is.
+      refute has_element?(view, "#season-edit-modal button[phx-value-tmdb_id='75191']")
+
+      view
+      |> element("#season-edit-modal button[phx-value-tmdb_id='245703']")
+      |> render_click()
+
+      refute has_element?(view, "dialog")
+
+      assert %{status: "done"} = Cinema.Import.Run.run(Import.get!(item.id))
+
+      assert "#{terror}/Season 03/The Terror (2018) - S03E01 - Title 1x1.mkv" in library_files(
+               "TV Shows"
+             )
     end
   end
 end

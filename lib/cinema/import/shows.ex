@@ -8,7 +8,7 @@ defmodule Cinema.Import.Shows do
 
   import Ecto.Query
   alias Cinema.{Match, Naming, Repo, TMDB}
-  alias Cinema.Catalog.{MediaFile, Show, Store}
+  alias Cinema.Catalog.{MediaFile, SeasonSource, Show, Store}
   alias Cinema.Libraries.Library
 
   @impl true
@@ -61,12 +61,20 @@ defmodule Cinema.Import.Shows do
     end
   end
 
+  @doc """
+  Catalogues the show `tmdb_id` with all its seasons. A season the user
+  took from another TMDB entry (`Cinema.Catalog.SeasonSource`) is read from
+  there; `opts[:sources]` gives those instead of the stored ones.
+  """
   @impl true
   def catalogue(library, tmdb_id, opts \\ []) do
+    sources = opts[:sources] || stored_sources(library, tmdb_id)
+
     with {:ok, details} <- TMDB.tv(tmdb_id, opts),
          {:ok, _} <- TMDB.tv_images(tmdb_id, opts),
          numbers = Enum.map(details["seasons"] || [], & &1["season_number"]),
-         {:ok, seasons} <- seasons(tmdb_id, numbers, opts) do
+         {:ok, seasons} <-
+           seasons(tmdb_id, Enum.uniq(numbers ++ Map.keys(sources)), sources, opts) do
       Store.upsert_show(library, tmdb_id, details, seasons)
     else
       {:error, :not_found} -> {:error, "TMDB has no show #{tmdb_id}."}
@@ -78,7 +86,8 @@ defmodule Cinema.Import.Shows do
   @impl true
   def refresh_seasons(%Show{} = show, numbers) do
     with {:ok, details} <- TMDB.tv(show.tmdb_id, force: true),
-         {:ok, seasons} <- seasons(show.tmdb_id, numbers, force: true) do
+         {:ok, seasons} <-
+           seasons(show.tmdb_id, numbers, SeasonSource.for_show(show), force: true) do
       Store.upsert_show(%Library{id: show.library_id}, show.tmdb_id, details, seasons)
     else
       {:error, :not_found} -> {:error, "TMDB has no show #{show.tmdb_id}."}
@@ -86,10 +95,20 @@ defmodule Cinema.Import.Shows do
     end
   end
 
-  defp seasons(tmdb_id, numbers, opts) do
+  defp stored_sources(library, tmdb_id) do
+    case Repo.get_by(Show, library_id: library.id, tmdb_id: tmdb_id) do
+      nil -> %{}
+      show -> SeasonSource.for_show(show)
+    end
+  end
+
+  # Each season from where it comes: the show's own, or another entry's
+  # season renumbered as this one.
+  defp seasons(tmdb_id, numbers, sources, opts) do
     numbers
+    |> Enum.sort()
     |> Enum.reduce_while({:ok, []}, fn n, {:ok, acc} ->
-      case TMDB.season(tmdb_id, n, opts) do
+      case season(tmdb_id, n, sources[n], opts) do
         {:ok, season} -> {:cont, {:ok, [season | acc]}}
         {:error, :not_found} -> {:cont, {:ok, acc}}
         error -> {:halt, error}
@@ -99,6 +118,13 @@ defmodule Cinema.Import.Shows do
       {:ok, list} -> {:ok, Enum.reverse(list)}
       error -> error
     end
+  end
+
+  defp season(tmdb_id, n, nil, opts), do: TMDB.season(tmdb_id, n, opts)
+
+  defp season(_tmdb_id, n, %SeasonSource{} = source, opts) do
+    with {:ok, season} <- TMDB.season(source.tmdb_id, source.tmdb_season, opts),
+         do: {:ok, SeasonSource.relabel(season, n, source.name)}
   end
 
   @impl true

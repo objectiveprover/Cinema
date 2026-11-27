@@ -27,7 +27,7 @@ defmodule Cinema.Import.Run do
   import Ecto.Query
 
   alias Cinema.{FS, Libraries, Naming, Parse, Probe, Repo}
-  alias Cinema.Catalog.{MediaFile, Movie, Show, Store, SubtitleFile}
+  alias Cinema.Catalog.{MediaFile, Movie, SeasonSource, Show, Store, SubtitleFile}
   alias Cinema.Import.{Item, Kind, Release}
 
   @doc "Runs the import of `item`; returns the updated item."
@@ -148,7 +148,12 @@ defmodule Cinema.Import.Run do
   defp match(ctx, video, manual), do: ctx.kind.match(video, manual)
 
   defp describe_match({video, {:ok, match}}),
-    do: file_info(video, %{"status" => "matched", "tmdb_id" => match.tmdb_id})
+    do:
+      file_info(video, %{
+        "status" => "matched",
+        "tmdb_id" => match.tmdb_id,
+        "season" => match[:season]
+      })
 
   defp describe_match({video, {:unmatched, %{reason: reason, candidates: candidates}}}),
     do:
@@ -247,16 +252,22 @@ defmodule Cinema.Import.Run do
           {v, _m, {:ok, a}} ->
             matched_info(ctx, v, a)
 
-          {v, m, {:not_listed, _season, reason}} ->
+          {v, m, {:not_listed, season, reason}} ->
             file_info(v, %{
               "status" => "unmatched",
               "tmdb_id" => m.tmdb_id,
+              "season" => season,
               "reason" => reason,
               "not_listed" => true
             })
 
           {v, m, {:unmatched, reason}} ->
-            file_info(v, %{"status" => "unmatched", "tmdb_id" => m.tmdb_id, "reason" => reason})
+            file_info(v, %{
+              "status" => "unmatched",
+              "tmdb_id" => m.tmdb_id,
+              "season" => m[:season],
+              "reason" => reason
+            })
         end)
 
       {:hold, "needs_match", infos, "Some videos need to be matched by hand."}
@@ -268,9 +279,20 @@ defmodule Cinema.Import.Run do
       "status" => "matched",
       "tmdb_id" => title_of(a).tmdb_id,
       "match" => describe(ctx, a),
-      "extra" => a[:extra]
+      "extra" => a[:extra],
+      "season" => a[:season],
+      "episode_label" => episode_label(a)
     })
   end
+
+  # "S03E01 · Pepper" for a video matched to episodes.
+  defp episode_label(%{season: season, episodes: [first | _] = episodes}) do
+    "S#{Naming.pad(season)}" <>
+      Enum.map_join(episodes, &"E#{Naming.pad(&1.episode_number)}") <>
+      if(first.name, do: " · " <> first.name, else: "")
+  end
+
+  defp episode_label(_a), do: nil
 
   defp describe(_ctx, %{extra: kind} = a) do
     season = if a[:show] && a.season, do: " · season #{a.season}", else: ""
@@ -532,6 +554,8 @@ defmodule Cinema.Import.Run do
               "status" => if(existing == [], do: "matched", else: "duplicate"),
               "tmdb_id" => title_of(a).tmdb_id,
               "match" => ctx.kind.describe(a),
+              "season" => a[:season],
+              "episode_label" => episode_label(a),
               "label" => describe_probe(v.probe),
               "existing" => Enum.map(existing, &existing_info/1)
             })
@@ -882,8 +906,15 @@ defmodule Cinema.Import.Run do
     put_status(item, status: "discarded", files: [], message: message)
   end
 
-  defp after_import(_item, %{"titles" => titles}) do
-    for %{"type" => type, "tmdb_id" => tmdb_id} <- titles do
+  # A show's seasons taken from other TMDB entries bring those entries'
+  # episode details and images along.
+  defp after_import(item, %{"titles" => titles}) do
+    sources =
+      for %{"type" => "show", "tmdb_id" => id} <- titles,
+          source <- SeasonSource.source_ids(item.library_id, id),
+          do: %{"type" => "show", "tmdb_id" => source}
+
+    for %{"type" => type, "tmdb_id" => tmdb_id} <- Enum.uniq(titles ++ sources) do
       Oban.insert(
         Cinema.Images.new(%{"type" => type, "tmdb_id" => tmdb_id, "scope" => "primary"},
           priority: 0

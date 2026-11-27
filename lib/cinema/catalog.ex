@@ -203,6 +203,23 @@ defmodule Cinema.Catalog do
   @extra_order ~w(trailer featurette behind_the_scenes deleted interview scene short other sample)
   defp extra_order(kind), do: Enum.find_index(@extra_order, &(&1 == kind)) || 99
 
+  @doc "Sets a show's type (see `Cinema.Catalog.ShowKind`)."
+  def set_show_kind(%Show{} = show, kind) do
+    if Cinema.Catalog.ShowKind.valid?(kind) do
+      result = show |> Ecto.Changeset.change(kind: kind) |> Repo.update()
+      Phoenix.PubSub.broadcast(Cinema.PubSub, "library", :library_changed)
+      result
+    else
+      {:error, "Unknown type."}
+    end
+  end
+
+  @doc "A show's seasons, without episodes (Specials last)."
+  def season_list(%Show{id: show_id}),
+    do:
+      Repo.all(from s in Season, where: s.show_id == ^show_id)
+      |> Enum.sort_by(&{&1.season_number == 0, &1.season_number})
+
   def get_file(id), do: Repo.get(MediaFile, id) |> Repo.preload([:library, :subtitles, :episodes])
 
   def episode(show_id, season, number),

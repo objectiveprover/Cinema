@@ -56,13 +56,17 @@ defmodule Cinema.OpenSubtitles do
 
   defp target(%{role: "movie", movie: %{tmdb_id: id}}), do: %{tmdb_id: id, type: "movie"}
 
-  defp target(%{role: "episode", show: %{tmdb_id: id}, episodes: [e | _]}),
-    do: %{
+  # A season taken from another TMDB entry is searched for there.
+  defp target(%{role: "episode", show: %Cinema.Catalog.Show{} = show, episodes: [e | _]}) do
+    {id, season} = Cinema.Catalog.SeasonSource.target(show, e.season_number)
+
+    %{
       parent_tmdb_id: id,
-      season_number: e.season_number,
+      season_number: season,
       episode_number: e.episode_number,
       type: "episode"
     }
+  end
 
   defp target(_), do: %{}
 
