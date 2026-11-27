@@ -3,6 +3,7 @@ defmodule CinemaWeb.PlayerComponents do
   use Phoenix.Component
 
   import CinemaWeb.CoreComponents, only: [modal: 1]
+  import CinemaWeb.Format, only: [audio: 1, size: 1, version: 1]
   alias Cinema.Progress
 
   @doc """
@@ -63,6 +64,52 @@ defmodule CinemaWeb.PlayerComponents do
       </div>
       <div class="modal__actions">
         <button type="button" class="link-button" phx-click="close_subtitles">Close</button>
+      </div>
+    </.modal>
+    """
+  end
+
+  @doc """
+  The Versions popup: every version of the video in the player, best
+  first, to pick the one that plays. It pushes `version` with the file's
+  id, and `close_versions` to close.
+  """
+  attr :versions, :list, required: true
+  attr :current, :map, required: true
+  attr :title, :string, required: true
+
+  def versions_modal(assigns) do
+    ~H"""
+    <.modal id="versions-modal" title="Versions" on_close="close_versions">
+      <:subtitle>{@title}</:subtitle>
+      <div class="modal__body">
+        <div class="picks">
+          <button
+            :for={file <- @versions}
+            type="button"
+            class="pick"
+            phx-click="version"
+            phx-value-id={file.id}
+            disabled={file.id == @current.id}
+          >
+            <span>
+              <span class="pick__name">{version(file)}</span>
+              <span class="pick__detail small muted">
+                {[audio(file.probe), Path.basename(file.path)]
+                |> Enum.reject(&(&1 in [nil, ""]))
+                |> Enum.join(" · ")}
+              </span>
+            </span>
+            <span class="small muted num">
+              {[file.id == @current.id && "Playing", size(file.size)]
+              |> Enum.reject(&(&1 in [nil, false]))
+              |> Enum.join(" · ")}
+            </span>
+          </button>
+        </div>
+      </div>
+      <div class="modal__actions">
+        <button type="button" class="link-button" phx-click="close_versions">Close</button>
       </div>
     </.modal>
     """

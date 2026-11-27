@@ -703,6 +703,12 @@ body:has(.modal[open]) {
   cursor: pointer;
 }
 
+/* A second line under a pick's name: what tells it apart. */
+.pick__detail {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
 .pick--poster {
   grid-template-columns: 3rem minmax(0, 1fr) auto;
   align-items: center;

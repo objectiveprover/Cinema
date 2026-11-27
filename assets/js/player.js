@@ -69,10 +69,14 @@ export const Player = {
 
     this.handleEvent("player:subtitles", ({label, src}) => this.showSubtitles(label, src))
 
-    this.handleEvent("player:load", ({src, start, item, poster, autoplay}) => {
+    // `resume`: another version of the title in the player, which goes on
+    // from where it is, playing if it was.
+    this.handleEvent("player:load", ({src, start, item, poster, autoplay, resume}) => {
+      const here = resume && item === this.item ? this.position() : null
+      const playing = here !== null && !this.video.paused
       this.report(false)
       this.setPoster(poster)
-      this.load(src, start, item, autoplay)
+      this.load(src, here ? here.position : start, item, autoplay || playing)
       backToTop()
     })
 

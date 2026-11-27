@@ -2,8 +2,10 @@ defmodule CinemaWeb.ShowLive do
   @moduledoc """
   A show, opened on an episode: the player on a black band, the episode,
   the show, and every episode of every season (those without a file
-  greyed out). `/shows/:id` opens the episode to watch next. `?extra=<id>`
-  plays one of the show's extras instead (without recording progress).
+  greyed out). `/shows/:id` opens the episode to watch next. An episode
+  with several versions plays the best, or the one picked with
+  `?version=<id>`. `?extra=<id>` plays one of the show's extras instead
+  (without recording progress).
   """
   use CinemaWeb, :live_view
 
@@ -29,6 +31,7 @@ defmodule CinemaWeb.ShowLive do
                fixing: false,
                subtitling: false,
                subtitle_showing: nil,
+               versioning: false,
                episode: nil,
                file: nil,
                extra: nil,
@@ -65,12 +68,14 @@ defmodule CinemaWeb.ShowLive do
           else: push_navigate(socket, to: ~p"/library/#{socket.assigns.show.library.slug}")
 
       show ->
-        seasons = Catalog.seasons(show)
+        versions = Catalog.episode_versions(show)
+        seasons = Catalog.seasons(show, versions)
         ids = for s <- seasons, {e, _} <- s.episodes, do: e.id
 
         assign(socket,
           show: show,
           seasons: seasons,
+          versions: versions,
           progress: Progress.for_items("episode", ids),
           extras: Catalog.show_extras(show)
         )
@@ -92,14 +97,14 @@ defmodule CinemaWeb.ShowLive do
   def handle_params(%{"season" => s, "episode" => e} = params, _url, socket) do
     with {s, ""} <- Integer.parse(s),
          {e, ""} <- Integer.parse(e),
-         {episode, file} <- find(socket.assigns.seasons, s, e),
+         {episode, _best} <- find(socket.assigns.seasons, s, e),
          {:ok, extra} <- find_extra(socket.assigns.extras, params["extra"]) do
       {:noreply,
        socket
        |> cancel_countdown()
        |> assign(
          episode: episode,
-         file: file,
+         file: pick_file(socket, episode, params["version"]),
          page_title: "#{socket.assigns.show.name} #{code(s, [e])}"
        )
        |> play(extra, params["autoplay"] == "1")}
@@ -127,6 +132,14 @@ defmodule CinemaWeb.ShowLive do
     end
   end
 
+  # The episode's version to play: the one asked for, the one playing when
+  # it's the same episode, or the best.
+  defp pick_file(socket, episode, id) do
+    %{versions: versions, episode: current, file: file} = socket.assigns
+    same = current && current.id == episode.id && file && file.id
+    Catalog.pick_version(Map.get(versions, episode.id, []), id || same)
+  end
+
   defp find_extra(_extras, nil), do: {:ok, nil}
 
   defp find_extra(extras, id),
@@ -143,8 +156,8 @@ defmodule CinemaWeb.ShowLive do
           {:nothing, nil, 0.0, nil}
 
         {nil, episode} ->
-          {{:episode, episode.id}, stream_src(file), start_at(progress[episode.id]),
-           "episode:#{episode.id}"}
+          {{:episode, episode.id, file && file.id}, stream_src(file),
+           start_at(progress[episode.id]), "episode:#{episode.id}"}
 
         {extra, _} ->
           {{:extra, extra.id}, stream_src(extra), 0.0, nil}
@@ -160,12 +173,17 @@ defmodule CinemaWeb.ShowLive do
             start: start,
             item: item,
             poster: still(episode, socket.assigns.show),
-            autoplay: autoplay or extra != nil
+            autoplay: autoplay or extra != nil,
+            resume: same_episode?(previous, playing)
           }),
         else: socket
 
     assign(socket, extra: extra, playing: playing, src: src, start: start, item: item)
   end
+
+  # Another version of the episode in the player.
+  defp same_episode?({:episode, id, _}, {:episode, id, _}), do: true
+  defp same_episode?(_previous, _playing), do: false
 
   defp find(seasons, s, e) do
     Enum.find_value(seasons, fn season ->
@@ -176,19 +194,8 @@ defmodule CinemaWeb.ShowLive do
   end
 
   @impl true
-  def handle_info(message, socket) when message in [:library_changed, :progress_changed] do
-    socket = load(socket)
-
-    case socket.assigns[:episode] &&
-           find(
-             socket.assigns.seasons,
-             socket.assigns.episode.season_number,
-             socket.assigns.episode.episode_number
-           ) do
-      {episode, file} -> {:noreply, assign(socket, episode: episode, file: file)}
-      _ -> {:noreply, socket}
-    end
-  end
+  def handle_info(message, socket) when message in [:library_changed, :progress_changed],
+    do: {:noreply, refresh(socket)}
 
   # Up next: a countdown, then the next episode plays.
   def handle_info(:countdown, %{assigns: %{countdown: %{seconds: 1, next: next}}} = socket) do
@@ -258,6 +265,28 @@ defmodule CinemaWeb.ShowLive do
 
   def handle_event("subtitles", _, socket), do: {:noreply, assign(socket, :subtitling, true)}
 
+  def handle_event("versions", _, socket), do: {:noreply, assign(socket, :versioning, true)}
+
+  def handle_event("close_versions", _, socket),
+    do: {:noreply, assign(socket, :versioning, false)}
+
+  def handle_event("version", %{"id" => id}, %{assigns: %{episode: %{} = episode}} = socket) do
+    socket = assign(socket, :versioning, false)
+
+    case Enum.find(Map.get(socket.assigns.versions, episode.id, []), &(to_string(&1.id) == id)) do
+      nil ->
+        {:noreply, socket}
+
+      file ->
+        {:noreply,
+         push_patch(socket,
+           to: episode_path(socket.assigns.show, episode) <> "?version=#{file.id}"
+         )}
+    end
+  end
+
+  def handle_event("version", _, socket), do: {:noreply, assign(socket, :versioning, false)}
+
   def handle_event("close_subtitles", _, socket),
     do: {:noreply, assign(socket, :subtitling, false)}
 
@@ -300,7 +329,33 @@ defmodule CinemaWeb.ShowLive do
         :ok
     end
 
-    {:noreply, load(socket)}
+    {:noreply, refresh(socket)}
+  end
+
+  # Reloads the show, keeping the episode (and the version) in the player;
+  # when that version is gone, the best one left plays.
+  defp refresh(socket) do
+    socket = load(socket)
+
+    case socket.assigns[:episode] &&
+           find(
+             socket.assigns.seasons,
+             socket.assigns.episode.season_number,
+             socket.assigns.episode.episode_number
+           ) do
+      {episode, _best} ->
+        file = pick_file(socket, episode, nil)
+        file_id = file && file.id
+        socket = assign(socket, episode: episode, file: file)
+
+        case socket.assigns.playing do
+          {:episode, _, id} when id != file_id -> play(socket, nil, false)
+          _ -> socket
+        end
+
+      _ ->
+        socket
+    end
   end
 
   @impl true
@@ -377,14 +432,28 @@ defmodule CinemaWeb.ShowLive do
             <.watched_button ids={[@episode.id]} watched={finished?(@progress, @episode.id)} label="" />
             <button :if={@file} type="button" class="button" phx-click="subtitles">Subtitles</button>
             <button
+              :if={length(Map.get(@versions, @episode.id, [])) > 1}
+              type="button"
+              class="button"
+              phx-click="versions"
+            >
+              Versions
+            </button>
+            <button
               :if={@file}
               type="button"
               class="button"
               phx-click="remove_file"
               phx-value-id={@file.id}
-              data-confirm="Move this episode's file to the trash?"
+              data-confirm={
+                if length(Map.get(@versions, @episode.id, [])) > 1,
+                  do: "Move this version (#{version(@file)}) to the trash? The others stay.",
+                  else: "Move this episode's file to the trash?"
+              }
             >
-              Remove episode
+              {if length(Map.get(@versions, @episode.id, [])) > 1,
+                do: "Remove version",
+                else: "Remove episode"}
             </button>
           </div>
         </div>
@@ -395,6 +464,13 @@ defmodule CinemaWeb.ShowLive do
         file={@extra || @file}
         title={subtitles_title(@extra, @episode, @file)}
         showing={@subtitle_showing}
+      />
+
+      <.versions_modal
+        :if={@versioning and !@extra and @file != nil}
+        versions={Map.get(@versions, @episode.id, [])}
+        current={@file}
+        title={subtitles_title(nil, @episode, @file)}
       />
 
       <dl class="credits rule-2" style="margin-top: var(--space-4)">

@@ -2,8 +2,9 @@ defmodule CinemaWeb.MovieLive do
   @moduledoc """
   A movie: the player on a black band, then the movie set like a poster:
   credits, the title large with its year, what it's about, its details, the
-  cast, extras and files. `?extra=<id>` plays one of its extras instead
-  (without recording progress).
+  cast, extras and files. `?version=<id>` plays one of its versions (the
+  best one otherwise, or the one picked before); `?extra=<id>` plays one of
+  its extras instead (without recording progress).
   """
   use CinemaWeb, :live_view
 
@@ -33,6 +34,8 @@ defmodule CinemaWeb.MovieLive do
            fixing: false,
            subtitling: false,
            subtitle_showing: nil,
+           versioning: false,
+           file: nil,
            extra: nil,
            playing: nil
          )
@@ -59,10 +62,24 @@ defmodule CinemaWeb.MovieLive do
         files = Catalog.movie_files(movie)
 
         socket
-        |> assign(movie: movie, files: files, progress: Progress.get("movie", movie.id))
+        |> assign(
+          movie: movie,
+          files: files,
+          file:
+            Catalog.pick_version(files.versions, socket.assigns.file && socket.assigns.file.id),
+          progress: Progress.get("movie", movie.id)
+        )
         |> leave_missing_extra()
+        |> follow_version()
     end
   end
+
+  # The version in the player was removed: the best one left plays instead.
+  defp follow_version(%{assigns: %{playing: {:movie, id}, file: file}} = socket)
+       when id != nil and (file == nil or file.id != id),
+       do: play(socket, nil)
+
+  defp follow_version(socket), do: socket
 
   # The extra being played was removed: back to the movie.
   defp leave_missing_extra(%{assigns: %{extra: %{id: id}, files: files, movie: movie}} = socket) do
@@ -81,19 +98,23 @@ defmodule CinemaWeb.MovieLive do
     if params["extra"] && !extra do
       {:noreply, push_patch(socket, to: ~p"/movies/#{movie.id}", replace: true)}
     else
-      {:noreply, play(socket, extra)}
+      # Without `?version`, the version picked before stays.
+      selected = params["version"] || (socket.assigns.file && socket.assigns.file.id)
+      file = Catalog.pick_version(files.versions, selected)
+      {:noreply, socket |> assign(file: file) |> play(extra)}
     end
   end
 
-  # Loads the movie (its best version) or one of its extras into the player.
-  # The player loads the first itself; later ones are sent to it.
+  # Loads the movie (the version picked) or one of its extras into the
+  # player. The player loads the first itself; later ones are sent to it.
+  # Another version of the movie goes on from where the player is.
   defp play(socket, extra) do
     {playing, src, start, item} =
       case extra do
         nil ->
-          best = List.first(socket.assigns.files.versions)
+          file = socket.assigns.file
 
-          {{:movie, best && best.id}, stream_src(best), start_at(socket.assigns.progress),
+          {{:movie, file && file.id}, stream_src(file), start_at(socket.assigns.progress),
            "movie:#{socket.assigns.movie.id}"}
 
         extra ->
@@ -110,7 +131,8 @@ defmodule CinemaWeb.MovieLive do
             start: start,
             item: item,
             poster: image(socket.assigns.movie.backdrop_path, "w1280"),
-            autoplay: extra != nil
+            autoplay: extra != nil,
+            resume: match?({:movie, _}, previous) and match?({:movie, _}, playing)
           }),
         else: socket
 
@@ -154,6 +176,21 @@ defmodule CinemaWeb.MovieLive do
 
   def handle_event("close_subtitles", _, socket),
     do: {:noreply, assign(socket, :subtitling, false)}
+
+  def handle_event("versions", _, socket), do: {:noreply, assign(socket, :versioning, true)}
+
+  def handle_event("close_versions", _, socket),
+    do: {:noreply, assign(socket, :versioning, false)}
+
+  def handle_event("version", %{"id" => id}, socket) do
+    socket = assign(socket, :versioning, false)
+    movie = socket.assigns.movie
+
+    case Enum.find(socket.assigns.files.versions, &(to_string(&1.id) == id)) do
+      nil -> {:noreply, socket}
+      file -> {:noreply, push_patch(socket, to: ~p"/movies/#{movie.id}?version=#{file.id}")}
+    end
+  end
 
   # The player says which subtitles are on screen (also when they're
   # changed from its own menu).
@@ -263,6 +300,14 @@ defmodule CinemaWeb.MovieLive do
             >
               Subtitles
             </button>
+            <button
+              :if={!@extra and length(@files.versions) > 1}
+              type="button"
+              class="button"
+              phx-click="versions"
+            >
+              Versions
+            </button>
             <button type="button" class="button" phx-click="fix">Fix match</button>
             <button type="button" class="button" phx-click="refresh">Refresh information</button>
             <button
@@ -288,18 +333,25 @@ defmodule CinemaWeb.MovieLive do
           />
           <.cell label="Released" value={date(@movie.release_date)} />
           <.cell label="Genre" value={Enum.join(@movie.genres, ", ")} />
-          <.cell label="Video" value={main(@files) && video(main(@files).probe)} />
-          <.cell label="Audio" value={main(@files) && audio(main(@files).probe)} />
-          <.cell label="Subtitles" value={main(@files) && subtitles(main(@files))} />
+          <.cell label="Video" value={@file && video(@file.probe)} />
+          <.cell label="Audio" value={@file && audio(@file.probe)} />
+          <.cell label="Subtitles" value={@file && subtitles(@file)} />
           <.cell label="Watched" value={watched_label(@progress)} />
         </dl>
       </section>
 
       <.subtitles_modal
-        :if={@subtitling and playing_file(@extra, @files) != nil}
-        file={playing_file(@extra, @files)}
+        :if={@subtitling and (@extra || @file) != nil}
+        file={@extra || @file}
         title={if @extra, do: @extra.title, else: @movie.title}
         showing={@subtitle_showing}
+      />
+
+      <.versions_modal
+        :if={@versioning and !@extra and @file != nil}
+        versions={@files.versions}
+        current={@file}
+        title={@movie.title}
       />
 
       <.live_component
@@ -351,7 +403,11 @@ defmodule CinemaWeb.MovieLive do
           <li :for={file <- @files.versions}>
             <span class="small muted">{file.version_label}</span>
             <span class="small">
-              <span class="video__path">{file.path}</span><br />
+              <span class="video__path">{file.path}</span>
+              <span
+                :if={(!@extra and length(@files.versions) > 1 and @file) && @file.id == file.id}
+                class="tag"
+              >Playing</span><br />
               <span class="muted">Imported as {file.original_name}</span>
             </span>
             <span class="small muted num">{size(file.size)}</span>
@@ -414,14 +470,6 @@ defmodule CinemaWeb.MovieLive do
 
   defp crew(movie, jobs),
     do: movie.crew |> Enum.filter(&(&1["job"] in jobs)) |> Enum.uniq_by(& &1["name"])
-
-  defp main(%{versions: [file | _]}), do: file
-  defp main(_), do: nil
-
-  # The file in the player: the extra being played, or the movie's best
-  # version.
-  defp playing_file(nil, files), do: main(files)
-  defp playing_file(extra, _files), do: extra
 
   defp watched?(progress), do: match?(%{finished: true}, progress)
 

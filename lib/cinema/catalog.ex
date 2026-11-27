@@ -180,42 +180,36 @@ defmodule Cinema.Catalog do
       )
 
     {main, extras} = Enum.split_with(files, &(&1.role == "movie"))
-    %{versions: Enum.sort_by(main, &{-(&1.height || 0), &1.path}), extras: sort_extras(extras)}
+    %{versions: best_first(main), extras: sort_extras(extras)}
+  end
+
+  @doc "Versions of one video, best first: the highest resolution, then by path."
+  def best_first(files), do: Enum.sort_by(files, &{-(&1.height || 0), &1.path})
+
+  @doc """
+  The one of `versions` with the id `id` (an integer or a URL parameter),
+  or the best one when there's no such version.
+  """
+  def pick_version(versions, id) do
+    id = to_string(id)
+    Enum.find(versions, List.first(versions), &(to_string(&1.id) == id))
   end
 
   @doc """
   A show's seasons (regular ones first, specials last), each with all its
-  episodes and the file of each episode (or nil).
+  episodes and the best file of each episode (or nil). `versions` is
+  `episode_versions/1`, when it's already loaded.
   """
-  def seasons(%Show{id: show_id}) do
-    seasons = Repo.all(from s in Season, where: s.show_id == ^show_id, order_by: s.season_number)
+  def seasons(%Show{} = show, versions \\ nil) do
+    versions = versions || episode_versions(show)
+    seasons = Repo.all(from s in Season, where: s.show_id == ^show.id, order_by: s.season_number)
 
     episodes =
       Repo.all(
         from e in Episode,
-          where: e.show_id == ^show_id,
+          where: e.show_id == ^show.id,
           order_by: [e.season_number, e.episode_number]
       )
-
-    files =
-      Repo.all(
-        from f in MediaFile,
-          join: fe in "file_episodes",
-          on: fe.file_id == f.id,
-          where: f.show_id == ^show_id and not f.missing,
-          select: {fe.episode_id, f},
-          order_by: [desc: f.height]
-      )
-      |> Enum.reduce(%{}, fn {episode_id, file}, acc -> Map.put_new(acc, episode_id, file) end)
-
-    loaded =
-      files
-      |> Map.values()
-      |> Enum.uniq_by(& &1.id)
-      |> Repo.preload(:episodes)
-      |> Map.new(&{&1.id, &1})
-
-    files = Map.new(files, fn {episode_id, file} -> {episode_id, loaded[file.id]} end)
 
     by_season = Enum.group_by(episodes, & &1.season_number)
 
@@ -224,10 +218,40 @@ defmodule Cinema.Catalog do
     |> Enum.map(fn season ->
       %{
         season: season,
-        episodes: Enum.map(Map.get(by_season, season.season_number, []), &{&1, files[&1.id]})
+        episodes:
+          Enum.map(
+            Map.get(by_season, season.season_number, []),
+            &{&1, List.first(Map.get(versions, &1.id, []))}
+          )
       }
     end)
     |> Enum.reject(&(&1.episodes == []))
+  end
+
+  @doc """
+  The files of a show's episodes, by episode id: every version of each,
+  best first, with the episodes each file holds.
+  """
+  def episode_versions(%Show{id: show_id}) do
+    pairs =
+      Repo.all(
+        from f in MediaFile,
+          join: fe in "file_episodes",
+          on: fe.file_id == f.id,
+          where: f.show_id == ^show_id and not f.missing,
+          select: {fe.episode_id, f}
+      )
+
+    loaded =
+      pairs
+      |> Enum.map(&elem(&1, 1))
+      |> Enum.uniq_by(& &1.id)
+      |> Repo.preload(:episodes)
+      |> Map.new(&{&1.id, &1})
+
+    pairs
+    |> Enum.group_by(&elem(&1, 0), &loaded[elem(&1, 1).id])
+    |> Map.new(fn {episode_id, files} -> {episode_id, best_first(files)} end)
   end
 
   @doc "A show's extras, show-wide first, then by season."

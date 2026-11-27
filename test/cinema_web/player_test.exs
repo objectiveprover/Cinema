@@ -341,4 +341,98 @@ defmodule CinemaWeb.PlayerTest do
       assert has_element?(view, ~s(#subtitles-modal button[aria-pressed="true"]), "Spanish")
     end
   end
+
+  describe "versions" do
+    setup %{alien: alien, dark: dark} do
+      keep_both!("Movies", {"Alien.1979.1080p.mp4", :hd})
+      keep_both!("TV Shows", {"Dark.S01E01.1080p.mp4", :hd})
+      %{alien: alien, dark: dark}
+    end
+
+    test "a movie plays its best version; another one is picked in the Versions popup", %{
+      conn: conn,
+      alien: alien
+    } do
+      [best, other] = Catalog.movie_files(alien).versions
+      assert best.height > other.height
+
+      extra =
+        extra!(%{
+          library_id: alien.library_id,
+          movie_id: alien.id,
+          title: "Trailer",
+          path: "Alien/Trailers/Trailer.mkv"
+        })
+
+      {:ok, view, html} = live(conn, ~p"/movies/#{alien.id}")
+      assert html =~ "/stream/#{best.id}/"
+
+      view |> element("button", "Versions") |> render_click()
+      assert has_element?(view, "#versions-modal button[disabled]", "1080p")
+      assert has_element?(view, "#versions-modal button:not([disabled])", "MKV")
+
+      view
+      |> element(~s(#versions-modal button[phx-value-id="#{other.id}"]))
+      |> render_click()
+
+      assert_patch(view, ~p"/movies/#{alien.id}?version=#{other.id}")
+      assert_push_event(view, "player:load", %{src: "/stream/" <> src, resume: true})
+      assert String.starts_with?(src, "#{other.id}/")
+      refute has_element?(view, "#versions-modal")
+
+      # The pick stays while an extra plays and after.
+      render_patch(view, ~p"/movies/#{alien.id}?extra=#{extra.id}")
+      assert_push_event(view, "player:load", %{item: nil})
+      render_patch(view, ~p"/movies/#{alien.id}")
+      assert_push_event(view, "player:load", %{src: "/stream/" <> src, resume: false})
+      assert String.starts_with?(src, "#{other.id}/")
+    end
+
+    test "removing the version that plays plays the best one left", %{conn: conn, alien: alien} do
+      [best, other] = Catalog.movie_files(alien).versions
+      {:ok, view, _} = live(conn, ~p"/movies/#{alien.id}?version=#{best.id}")
+
+      view
+      |> element(~s(button[phx-click="remove_file"][phx-value-id="#{best.id}"]))
+      |> render_click()
+
+      assert_push_event(view, "player:load", %{src: "/stream/" <> src})
+      assert String.starts_with?(src, "#{other.id}/")
+      refute has_element?(view, "button", "Versions")
+    end
+
+    test "an episode with two versions can play either", %{conn: conn, dark: dark} do
+      e1 = Catalog.episode(dark.id, 1, 1)
+      [best, other] = Catalog.episode_versions(dark)[e1.id]
+      assert best.height > other.height
+
+      {:ok, view, html} = live(conn, ~p"/shows/#{dark.id}/s/1/e/1")
+      assert html =~ "/stream/#{best.id}/"
+      assert has_element?(view, "button", "Remove version")
+
+      view |> element("button", "Versions") |> render_click()
+
+      view
+      |> element(~s(#versions-modal button[phx-value-id="#{other.id}"]))
+      |> render_click()
+
+      assert_patch(view, ~p"/shows/#{dark.id}/s/1/e/1?version=#{other.id}")
+      assert_push_event(view, "player:load", %{src: "/stream/" <> src, resume: true})
+      assert String.starts_with?(src, "#{other.id}/")
+
+      # Another episode has one file: no choice there.
+      render_patch(view, ~p"/shows/#{dark.id}/s/2/e/1")
+      refute has_element?(view, "button", "Versions")
+      assert has_element?(view, "button", "Remove episode")
+    end
+  end
+
+  # Imports another version of something in the library, keeping both.
+  defp keep_both!(library, {path, _} = file) do
+    drop(library, [file])
+    item = import!(library, path)
+    assert item.status == "duplicate"
+    {:ok, item} = Cinema.Import.decide(Cinema.Import.get!(item.id), "keep_both")
+    assert %{status: "done"} = Cinema.Import.Run.run(item)
+  end
 end
