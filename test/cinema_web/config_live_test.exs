@@ -23,6 +23,20 @@ defmodule CinemaWeb.ConfigLiveTest do
     end
   end
 
+  test "the status tab says who transcodes and who does what", %{conn: conn} do
+    {:ok, _view, html} = live(conn, ~p"/config/status")
+    [{_, using} | _] = transcoding = status_transcoding()
+    assert html =~ using
+
+    for {who, work} <- tl(transcoding), do: assert(html =~ who and html =~ work)
+  end
+
+  defp status_transcoding do
+    encoder = Cinema.Stream.Encoder.current()
+    label = %{vaapi: "VAAPI", qsv: "Quick Sync", software: "CPU (libx264)"}[encoder]
+    [{"Transcoding with", label} | Cinema.Stream.Encoder.work(encoder)]
+  end
+
   test "creating a library adds it to the list and the nav", %{conn: conn} do
     {:ok, view, _} = live(conn, ~p"/config/libraries")
 

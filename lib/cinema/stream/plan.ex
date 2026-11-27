@@ -8,12 +8,19 @@ defmodule Cinema.Stream.Plan do
     everything else becomes H.264. Copied video can only be cut at its own
     keyframes, so segments start at the keyframes found near each 6 s mark;
     transcoded video gets keyframes forced on an exact 6 s grid.
+    Copied HDR (HDR10, HLG) also gets an SDR alternative: the same
+    segments transcoded to H.264 with the HDR tone-mapped, for screens that
+    can't show HDR video. Interlaced video is deinterlaced when transcoded.
+    Dolby Vision with a compatible base layer (profiles 7, 8…) is copied
+    without its Dolby Vision layers, so it plays as that base layer (HDR10,
+    HLG or SDR); profile 5, which has none, is transcoded.
   * Audio: AAC, AC-3 and E-AC-3 are copied, the rest becomes AAC. Every
     audio track is an HLS rendition cut at the video's boundaries, so the
     player's audio menu can switch between them.
   * Text subtitles are WebVTT renditions, each one file for the whole video.
 
-  Every stream is written with a fixed offset added to its timestamps
+  Playback lasts as long as the video: audio that runs on past it is cut
+  there. Every stream is written with a fixed offset added to its timestamps
   (`offset/0`), so no timestamp is negative and every run of ffmpeg, from
   wherever it starts, produces the same timeline. WebVTT is mapped onto it
   with `X-TIMESTAMP-MAP`.
@@ -23,7 +30,7 @@ defmodule Cinema.Stream.Plan do
   @offset 10
   @copy_audio ~w(aac ac3 eac3)
 
-  defstruct [:duration, :boundaries, :video, :audio, :subtitles, :bandwidth]
+  defstruct [:duration, :boundaries, :video, :sdr, :audio, :subtitles, :bandwidth]
 
   def offset, do: @offset
   def segment_length, do: @segment
@@ -34,15 +41,18 @@ defmodule Cinema.Stream.Plan do
   `Cinema.Subtitles`), `:subtitle_default` (a track id or nil).
   """
   def build(%{"streams" => streams} = probe, size, opts) do
-    duration = probe["duration"] || 0.0
-
     video =
       streams
       |> Enum.find(
         &(&1["codec_type"] == "video" and get_in(&1, ["disposition", "attached_pic"]) != 1)
       )
 
-    video_plan = video && video_plan(video, opts[:encoder] || :software)
+    # The video's own length (files imported before the probe recorded it
+    # have the container's, which can run on past the picture).
+    duration = (video && Cinema.Probe.stream_duration(video)) || probe["duration"] || 0.0
+
+    encoder = opts[:encoder] || :software
+    video_plan = video && video_plan(video, encoder)
 
     boundaries =
       case video_plan do
@@ -61,6 +71,7 @@ defmodule Cinema.Stream.Plan do
       duration: duration,
       boundaries: boundaries,
       video: video_plan,
+      sdr: video && sdr_plan(video_plan, video, encoder),
       audio: audio,
       subtitles: mark_subtitle_default(opts[:subtitles] || [], opts[:subtitle_default]),
       bandwidth: bandwidth(video_plan, size, duration)
@@ -72,38 +83,53 @@ defmodule Cinema.Stream.Plan do
   defp video_plan(s, encoder) do
     codec = s["codec_name"]
     pix_fmt = s["pix_fmt"]
-    transfer = s["color_transfer"]
-    hdr? = transfer in ["smpte2084", "arib-std-b67"]
     dolby_vision = dolby_vision_profile(s)
 
     copy? =
       (codec == "h264" and pix_fmt in ~w(yuv420p yuvj420p)) or
         (codec == "hevc" and pix_fmt in ~w(yuv420p yuv420p10le) and dolby_vision != 5)
 
-    base = %{index: s["index"], width: s["width"], height: s["height"]}
-
     if copy? do
-      Map.merge(base, %{
+      %{
+        index: s["index"],
+        width: s["width"],
+        height: s["height"],
         mode: :copy,
         codec: codec,
         codecs: codec_string(codec, s["profile"], s["level"]),
-        range: range(transfer)
-      })
+        range: range(s["color_transfer"]),
+        dolby_vision: dolby_vision
+      }
     else
-      {w, h} = scaled(s["width"], s["height"])
-
-      Map.merge(base, %{
-        mode: :transcode,
-        encoder: encoder,
-        hdr: hdr?,
-        codec: "h264",
-        codecs: "avc1.640029",
-        range: "SDR",
-        width: w,
-        height: h
-      })
+      transcode_plan(s, encoder)
     end
   end
+
+  # H.264, SDR, at most 1080p: for video Safari can't play as it is, and as
+  # the SDR alternative to copied HDR.
+  defp transcode_plan(s, encoder) do
+    {w, h} = scaled(s["width"], s["height"])
+
+    %{
+      index: s["index"],
+      mode: :transcode,
+      encoder: encoder,
+      hdr: s["color_transfer"] in ["smpte2084", "arib-std-b67"],
+      deinterlace: s["field_order"] in ~w(tt bb tb bt),
+      codec: "h264",
+      codecs: "avc1.640029",
+      range: "SDR",
+      width: w,
+      height: h
+    }
+  end
+
+  # Safari drops an HDR variant when the screen can't show HDR video (a
+  # MacBook Air's), so copied HDR comes with an SDR transcode too.
+  defp sdr_plan(%{mode: :copy, range: range}, s, encoder) when range != "SDR",
+    do: transcode_plan(s, encoder)
+
+  defp sdr_plan(_video_plan, _s, _encoder), do: nil
 
   defp dolby_vision_profile(s) do
     (s["side_data_list"] || [])
@@ -254,7 +280,10 @@ defmodule Cinema.Stream.Plan do
 
   # ---- Playlists -------------------------------------------------------------------
 
-  @doc "The master playlist: one video variant, its audio and subtitle renditions."
+  @doc """
+  The master playlist: the video variant (and its SDR alternative, for
+  copied HDR), the audio and subtitle renditions they share.
+  """
   def master(%__MODULE__{} = plan) do
     audio =
       for a <- plan.audio do
@@ -270,22 +299,32 @@ defmodule Cinema.Stream.Plan do
           ~s(,AUTOSELECT=YES,DEFAULT=#{yes(s.default)},FORCED=#{yes(s.forced)},URI="s/#{s.id}/index.m3u8")
       end
 
-    codecs =
-      [plan.video && plan.video.codecs | Enum.map(plan.audio, & &1.codecs)]
-      |> Enum.reject(&is_nil/1)
-      |> Enum.uniq()
-
-    stream =
-      "#EXT-X-STREAM-INF:BANDWIDTH=#{plan.bandwidth},CODECS=\"#{Enum.join(codecs, ",")}\"" <>
-        resolution(plan.video) <>
-        if(plan.video, do: ",VIDEO-RANGE=#{plan.video.range}", else: "") <>
-        if(plan.audio != [], do: ~s(,AUDIO="audio"), else: "") <>
-        if(plan.subtitles != [], do: ~s(,SUBTITLES="subs"), else: "")
+    # HDR first: a player that can show it starts there; one that can't
+    # skips it for the SDR transcode.
+    variants =
+      [{plan.video, plan.bandwidth, "v/index.m3u8"}] ++
+        if(plan.sdr, do: [{plan.sdr, bandwidth(plan.sdr, nil, nil), "sdr/index.m3u8"}], else: [])
 
     lines(
       ["#EXTM3U", "#EXT-X-VERSION:7", "#EXT-X-INDEPENDENT-SEGMENTS"] ++
-        audio ++ subs ++ [stream, "v/index.m3u8"]
+        audio ++ subs ++ Enum.flat_map(variants, &variant(plan, &1))
     )
+  end
+
+  defp variant(plan, {video, bandwidth, uri}) do
+    codecs =
+      [video && video.codecs | Enum.map(plan.audio, & &1.codecs)]
+      |> Enum.reject(&is_nil/1)
+      |> Enum.uniq()
+
+    [
+      "#EXT-X-STREAM-INF:BANDWIDTH=#{bandwidth},CODECS=\"#{Enum.join(codecs, ",")}\"" <>
+        resolution(video) <>
+        if(video, do: ",VIDEO-RANGE=#{video.range}", else: "") <>
+        if(plan.audio != [], do: ~s(,AUDIO="audio"), else: "") <>
+        if(plan.subtitles != [], do: ~s(,SUBTITLES="subs"), else: ""),
+      uri
+    ]
   end
 
   defp resolution(%{width: w, height: h}) when is_integer(w) and is_integer(h),

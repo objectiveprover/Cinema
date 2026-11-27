@@ -132,6 +132,31 @@ defmodule Cinema.StreamTest do
   end
 
   @tag :tmp_dir
+  test "copied HDR10 has an SDR alternative cut at the same places", %{conn: conn, tmp_dir: dir} do
+    file = import_clip("hdr10.mkv", "Heat.1995.mkv")
+    base = base(file, "hdr-session")
+    master = fetch!(conn, base <> "/master.m3u8")
+    assert master =~ "VIDEO-RANGE=PQ"
+    assert master =~ ~r/VIDEO-RANGE=SDR.*\nsdr\/index.m3u8/
+
+    names = segment_names(fetch!(conn, base <> "/v/index.m3u8"))
+    assert segment_names(fetch!(conn, base <> "/sdr/index.m3u8")) == names
+
+    init = fetch!(conn, base <> "/sdr/init.mp4")
+    sdr = for name <- names, do: fetch!(conn, base <> "/sdr/" <> name)
+    path = assemble!(dir, "sdr.mp4", init, sdr)
+
+    {info, 0} =
+      System.cmd(
+        "ffprobe",
+        ~w(-v error -show_entries stream=codec_name,pix_fmt,color_transfer -of csv=p=0 #{path})
+      )
+
+    assert info =~ "h264,yuv420p,bt709"
+    assert_in_delta hd(packet_times(path)), 10.0, 0.1
+  end
+
+  @tag :tmp_dir
   test "transcoded MPEG-4 with FLAC: a 6 s grid, keyframes forced on it", %{
     conn: conn,
     tmp_dir: dir

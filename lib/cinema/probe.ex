@@ -37,13 +37,38 @@ defmodule Cinema.Probe do
     }
   end
 
+  # The video's own length: some files run on past it (an audio track
+  # longer than the film), and playback ends with the picture.
   defp duration(raw, video) do
-    [get_in(raw, ["format", "duration"]), video && video["duration"]]
-    |> Enum.find_value(fn
-      nil -> nil
-      d -> parse_float(d)
-    end)
+    (video && stream_duration(video)) || parse_float(get_in(raw, ["format", "duration"]))
   end
+
+  @doc """
+  A stream's own length in seconds, from ffprobe's `duration` (MP4) or
+  Matroska's `DURATION` tag; nil when neither is there (pure).
+  """
+  def stream_duration(stream) do
+    tag =
+      (stream["tags"] || %{})
+      |> Enum.find_value(fn {k, v} -> String.starts_with?(k, "DURATION") && v end)
+
+    parse_float(stream["duration"]) || clock_seconds(tag)
+  end
+
+  defp clock_seconds(text) when is_binary(text) do
+    with [h, m, s] <- String.split(text, ":"),
+         {h, ""} <- Integer.parse(h),
+         {m, ""} <- Integer.parse(m),
+         {s, ""} <- Float.parse(s) do
+      h * 3600 + m * 60 + s
+    else
+      _ -> nil
+    end
+  end
+
+  defp clock_seconds(_), do: nil
+
+  defp parse_float(nil), do: nil
 
   defp parse_float(text) do
     case Float.parse(to_string(text)) do

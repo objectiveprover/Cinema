@@ -28,6 +28,9 @@ defmodule CinemaWeb.Router do
     get "/v/index.m3u8", StreamController, :video_playlist
     get "/v/init.mp4", StreamController, :init
     get "/v/:n", StreamController, :segment
+    get "/sdr/index.m3u8", StreamController, :sdr_playlist
+    get "/sdr/init.mp4", StreamController, :init, assigns: %{video: :sdr}
+    get "/sdr/:n", StreamController, :segment, assigns: %{video: :sdr}
     get "/a/:track/index.m3u8", StreamController, :audio_playlist
     get "/a/:track/init.mp4", StreamController, :init
     get "/a/:track/:n", StreamController, :segment

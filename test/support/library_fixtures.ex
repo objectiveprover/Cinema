@@ -36,6 +36,11 @@ defmodule Cinema.LibraryFixtures do
        ~w(-f lavfi -i testsrc2=size=320x180:rate=24 -f lavfi -i sine -f lavfi -i sine=frequency=880 -t 20
           -map 0 -map 1 -map 2 -c:v libx265 -x265-params log-level=error:keyint=48:min-keyint=48
           -pix_fmt yuv420p10le -c:a ac3 -metadata:s:a:0 language=eng -metadata:s:a:1 language=jpn)},
+      {"hdr10.mkv",
+       ~w(-f lavfi -i testsrc2=size=320x180:rate=24 -f lavfi -i sine -t 20 -c:v libx265
+          -x265-params log-level=error:keyint=48:min-keyint=48
+          -vf setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc,format=yuv420p10le
+          -c:a ac3)},
       {"long.mkv",
        ~w(-f lavfi -i testsrc2=size=320x180:rate=24 -t 90 -c:v libx264 -g 48 -pix_fmt yuv420p)},
       {"mpeg4.mkv",

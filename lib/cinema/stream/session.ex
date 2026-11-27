@@ -192,6 +192,9 @@ defmodule Cinema.Stream.Session do
   defp new_rendition(%{plan: %{video: %{} = video}} = state, :video),
     do: {:ok, blank(state, :video, video)}
 
+  defp new_rendition(%{plan: %{sdr: %{} = sdr}} = state, :sdr),
+    do: {:ok, blank(state, :sdr, sdr)}
+
   defp new_rendition(state, {:audio, index}) do
     case Enum.find(state.plan.audio, &(&1.index == index)) do
       nil -> {:error, :not_found}
@@ -223,7 +226,11 @@ defmodule Cinema.Stream.Session do
   end
 
   defp rendition_dir(:video), do: "v"
+  defp rendition_dir(:sdr), do: "sdr"
   defp rendition_dir({:audio, i}), do: "a#{i}"
+
+  # The video and its SDR alternative are paced and cleaned up alike.
+  defp video?(key), do: key in [:video, :sdr]
 
   defp put(state, r), do: %{state | renditions: Map.put(state.renditions, r.key, r)}
 
@@ -346,7 +353,7 @@ defmodule Cinema.Stream.Session do
 
   defp take_box({"mdat", box}, %{run: %{moof: moof}} = r, state) when moof != nil do
     time = MP4.decode_time(moof) / r.timescale - Plan.offset()
-    tolerance = if r.key == :video, do: 0.5, else: 0.1
+    tolerance = if video?(r.key), do: 0.5, else: 0.1
     segment = Plan.segment_at(state.plan, time, tolerance)
     r = put_in(r.run.moof, nil)
 
@@ -382,7 +389,7 @@ defmodule Cinema.Stream.Session do
     r = %{r | done: MapSet.put(r.done, n), waiters: waiters, run: %{r.run | frags: []}}
 
     # Far enough ahead: let ffmpeg wait (it carries on in resume/1).
-    if r.key == :video and n - r.last_request >= @ahead, do: %{r | paused: true}, else: r
+    if video?(r.key) and n - r.last_request >= @ahead, do: %{r | paused: true}, else: r
   end
 
   defp fail_waiters(r, reason) do
@@ -399,7 +406,7 @@ defmodule Cinema.Stream.Session do
   end
 
   # Video segments the player is done with are deleted; audio is small.
-  defp clean_behind(%{key: :video} = r, n) do
+  defp clean_behind(%{key: key} = r, n) when key in [:video, :sdr] do
     {old, keep} = Enum.split_with(r.done, &(&1 < n - @keep_behind))
     Enum.each(old, &File.rm(segment_path(r, &1)))
     %{r | done: MapSet.new(keep)}

@@ -7,6 +7,7 @@ defmodule Cinema.Stream do
 
       /stream/<file>/<session>/master.m3u8
       /stream/<file>/<session>/v/index.m3u8, v/init.mp4, v/<n>.m4s
+      /stream/<file>/<session>/sdr/…                  (SDR alternative to HDR)
       /stream/<file>/<session>/a/<track>/…            (audio renditions)
       /stream/<file>/<session>/s/<track>/index.m3u8   (subtitles)
   """
@@ -87,17 +88,21 @@ defmodule Cinema.Stream do
 
       draft = Plan.build(probe, file.size, base_opts)
 
-      opts =
+      keyframes =
         case draft.video do
           %{mode: :copy, index: index} ->
-            Keyword.put(base_opts, :keyframes, keyframes(file, source, index, draft.duration))
+            [keyframes: keyframes(file, source, index, draft.duration)]
 
-          %{mode: :transcode} ->
-            Keyword.put(base_opts, :encoder, Cinema.Stream.Encoder.current())
-
-          nil ->
-            base_opts
+          _ ->
+            []
         end
+
+      encoder =
+        if match?(%{mode: :transcode}, draft.video) or draft.sdr != nil,
+          do: [encoder: Cinema.Stream.Encoder.current()],
+          else: []
+
+      opts = base_opts |> Keyword.merge(keyframes) |> Keyword.merge(encoder)
 
       {:ok, Plan.build(probe, file.size, opts), source}
     end
@@ -142,10 +147,18 @@ defmodule Cinema.Stream do
         {:video, %{mode: :copy} = v} ->
           seek = if n == 0, do: [], else: ["-ss", fmt(max(start - 3.0, 0.0))]
           tag = if v.codec == "hevc", do: ["-tag:v", "hvc1"], else: []
-          {[], seek, ["-map", "0:#{v.index}", "-c:v", "copy"] ++ tag}
 
-        {:video, %{mode: :transcode} = v} ->
-          {pre, out} = encoder.video_args(v.encoder, v.index, v.hdr)
+          # Safari won't play `hvc1` that still carries Dolby Vision NAL
+          # units (62: the RPU metadata, 63: profile 7's enhancement layer);
+          # without them it's the plain base layer the playlist announces.
+          dovi =
+            if v[:dolby_vision], do: ["-bsf:v", "filter_units=remove_types=62|63"], else: []
+
+          {[], seek, ["-map", "0:#{v.index}", "-c:v", "copy"] ++ tag ++ dovi}
+
+        # The video, or the SDR alternative to copied HDR.
+        {video, %{mode: :transcode} = v} when video in [:video, :sdr] ->
+          {pre, out} = encoder.video_args(v.encoder, v)
           keyframes = plan.boundaries |> Enum.drop(n) |> Enum.map_join(",", &fmt/1)
           {pre, seek(n, start), out ++ ["-force_key_frames", keyframes]}
 
@@ -161,7 +174,7 @@ defmodule Cinema.Stream do
 
     container =
       case key do
-        :video ->
+        video when video in [:video, :sdr] ->
           [
             "-movflags",
             "+frag_keyframe+empty_moov+default_base_moof+frag_discont",
@@ -181,11 +194,17 @@ defmodule Cinema.Stream do
     common_in ++
       pre ++
       seek ++
+      stop(plan.duration) ++
       ["-copyts", "-i", source] ++
       codec ++
       ~w(-sn -dn -map_metadata -1 -map_chapters -1 -avoid_negative_ts disabled -max_muxing_queue_size 4096) ++
       ["-output_ts_offset", "#{Plan.offset()}", "-f", "mp4"] ++ container ++ ["pipe:1"]
   end
+
+  # Nothing past the end of the video: the last segment holds what the
+  # playlist says it does.
+  defp stop(duration) when duration > 0, do: ["-to", fmt(duration)]
+  defp stop(_duration), do: []
 
   defp seek(0, _start), do: []
   defp seek(_n, start), do: ["-ss", fmt(start)]

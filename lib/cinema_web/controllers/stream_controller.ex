@@ -14,6 +14,14 @@ defmodule CinemaWeb.StreamController do
   def video_playlist(conn, params),
     do: with_plan(conn, params, &send_text(&1, @playlist, Plan.media_playlist(&2)))
 
+  def sdr_playlist(conn, params) do
+    with_plan(conn, params, fn conn, plan ->
+      if plan.sdr,
+        do: send_text(conn, @playlist, Plan.media_playlist(plan)),
+        else: send_resp(conn, 404, "")
+    end)
+  end
+
   def audio_playlist(conn, %{"track" => track} = params) do
     with_plan(conn, params, fn conn, plan ->
       if Enum.any?(plan.audio, &(to_string(&1.index) == track)),
@@ -35,17 +43,20 @@ defmodule CinemaWeb.StreamController do
   end
 
   def init(conn, params),
-    do: with_session(conn, params, &Stream.init_segment(&1, key(params)), "init")
+    do: with_session(conn, params, &Stream.init_segment(&1, key(conn, params)), "init")
 
   def segment(conn, %{"n" => name} = params) do
     case Integer.parse(name) do
-      {n, ".m4s"} -> with_session(conn, params, &Stream.segment(&1, key(params), n), "segment")
-      _ -> send_resp(conn, 404, "")
+      {n, ".m4s"} ->
+        with_session(conn, params, &Stream.segment(&1, key(conn, params), n), "segment")
+
+      _ ->
+        send_resp(conn, 404, "")
     end
   end
 
-  defp key(%{"track" => track}), do: {:audio, String.to_integer(track)}
-  defp key(_), do: :video
+  defp key(_conn, %{"track" => track}), do: {:audio, String.to_integer(track)}
+  defp key(conn, _params), do: conn.assigns[:video] || :video
 
   defp with_plan(conn, %{"file" => file, "session" => session}, respond) do
     case Stream.session(session, file) do

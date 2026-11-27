@@ -333,13 +333,30 @@ defmodule CinemaWeb.ConfigLive do
           {name, System.find_executable(name)}
         end,
       version: Application.spec(:cinema, :vsn) |> to_string(),
-      encoder:
-        case Cinema.Stream.Encoder.current() do
-          :vaapi -> "VAAPI (#{Settings.get(:hwaccel_device)})"
-          :qsv -> "Quick Sync"
-          :software -> "CPU (libx264)"
-        end
+      transcoding: transcoding(Cinema.Stream.Encoder.current())
     }
+  end
+
+  defp transcoding(encoder) do
+    using =
+      case encoder do
+        :vaapi ->
+          device = Settings.get(:hwaccel_device)
+          name = Cinema.GPU.name(device)
+
+          [
+            {"Transcoding with", if(name, do: "VAAPI · #{name}", else: "VAAPI")},
+            {"Device", device}
+          ]
+
+        :qsv ->
+          [{"Transcoding with", "Quick Sync"}]
+
+        :software ->
+          [{"Transcoding with", "CPU (libx264)"}]
+      end
+
+    using ++ Cinema.Stream.Encoder.work(encoder)
   end
 
   # ---- Rendering ----------------------------------------------------------------
@@ -1204,7 +1221,7 @@ defmodule CinemaWeb.ConfigLive do
 
         <div class="specs__group rule-4">
           <h3 class="label">Tools</h3>
-          <.spec label="Transcoding with" value={@status.encoder} />
+          <.spec :for={{label, value} <- @status.transcoding} label={label} value={value} />
           <.spec
             :for={{tool, path} <- @status.tools}
             label={tool}
