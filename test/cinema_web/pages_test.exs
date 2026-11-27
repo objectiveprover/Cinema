@@ -132,10 +132,10 @@ defmodule CinemaWeb.PagesTest do
       assert_redirect(view, ~p"/movies/#{new.id}")
     end
 
-    test "Find subtitles lists the video's tracks and searches", %{conn: conn, alien: alien} do
+    test "Subtitles lists the video's tracks and searches", %{conn: conn, alien: alien} do
       {:ok, view, _} = live(conn, ~p"/movies/#{alien.id}")
-      html = view |> element("button", "Find subtitles") |> render_click()
-      assert html =~ "Languages on OpenSubtitles"
+      html = view |> element("button", "Subtitles") |> render_click()
+      assert html =~ "OpenSubtitles"
       assert html =~ "no text subtitles yet"
     end
 

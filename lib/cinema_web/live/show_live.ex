@@ -28,6 +28,7 @@ defmodule CinemaWeb.ShowLive do
                editing: nil,
                fixing: false,
                subtitling: false,
+               subtitle_showing: nil,
                episode: nil,
                file: nil,
                extra: nil,
@@ -202,10 +203,15 @@ defmodule CinemaWeb.ShowLive do
 
   def handle_info(:countdown, socket), do: {:noreply, socket}
 
-  def handle_info({:subtitles_saved, name}, socket),
+  def handle_info({:subtitles_chosen, name}, socket),
+    do: {:noreply, assign(socket, subtitle_showing: name, subtitling: false)}
+
+  def handle_info({:subtitles_saved, file_name, name}, socket),
     do:
       {:noreply,
-       put_flash(socket, :info, "Saved #{name}. It's offered the next time the episode starts.")}
+       socket
+       |> assign(subtitle_showing: name, subtitling: false)
+       |> put_flash(:info, "Saved #{file_name} next to the video.")}
 
   def handle_info({:fixed, show}, socket),
     do:
@@ -250,7 +256,15 @@ defmodule CinemaWeb.ShowLive do
     end
   end
 
-  def handle_event("subtitles", _, socket), do: {:noreply, update(socket, :subtitling, &(!&1))}
+  def handle_event("subtitles", _, socket), do: {:noreply, assign(socket, :subtitling, true)}
+
+  def handle_event("close_subtitles", _, socket),
+    do: {:noreply, assign(socket, :subtitling, false)}
+
+  # The player says which subtitles are on screen (also when they're
+  # changed from its own menu).
+  def handle_event("subtitles_showing", %{"label" => label}, socket),
+    do: {:noreply, assign(socket, :subtitle_showing, label)}
 
   def handle_event("refresh", _, socket) do
     case Manage.refresh(socket.assigns.show) do
@@ -333,11 +347,12 @@ defmodule CinemaWeb.ShowLive do
             |> Enum.join(" · ")}
           </p>
         </div>
-        <div :if={@episode} class="from-7">
+        <div class="from-7">
           <div class="actions">
-            <.link patch={episode_path(@show, @episode)} class="button">
+            <.link :if={@episode} patch={episode_path(@show, @episode)} class="button">
               Back to {code(@episode.season_number, episode_numbers(@episode, @file))}
             </.link>
+            <button type="button" class="button" phx-click="subtitles">Subtitles</button>
           </div>
         </div>
       </section>
@@ -360,7 +375,7 @@ defmodule CinemaWeb.ShowLive do
           <p>{@episode.overview}</p>
           <div class="actions">
             <.watched_button ids={[@episode.id]} watched={finished?(@progress, @episode.id)} label="" />
-            <button :if={@file} type="button" class="button" phx-click="subtitles">Find subtitles</button>
+            <button :if={@file} type="button" class="button" phx-click="subtitles">Subtitles</button>
             <button
               :if={@file}
               type="button"
@@ -375,11 +390,11 @@ defmodule CinemaWeb.ShowLive do
         </div>
       </section>
 
-      <.live_component
-        :if={@subtitling and @file != nil}
-        module={CinemaWeb.SubtitlesComponent}
-        id={"subtitles-#{@file.id}"}
-        file={@file}
+      <.subtitles_modal
+        :if={@subtitling and (@extra || @file) != nil}
+        file={@extra || @file}
+        title={subtitles_title(@extra, @episode, @file)}
+        showing={@subtitle_showing}
       />
 
       <dl class="credits rule-2" style="margin-top: var(--space-4)">
@@ -638,6 +653,11 @@ defmodule CinemaWeb.ShowLive do
   defp here(show, nil, extra), do: ~p"/shows/#{show.id}?extra=#{extra.id}"
   defp here(show, e, nil), do: episode_path(show, e)
   defp here(show, e, extra), do: episode_path(show, e) <> "?extra=#{extra.id}"
+
+  defp subtitles_title(nil, episode, file),
+    do: "#{code(episode.season_number, episode_numbers(episode, file))} #{episode.name}"
+
+  defp subtitles_title(extra, _episode, _file), do: extra.title
 
   defp still(nil, show), do: image(show.backdrop_path, "w1280")
 

@@ -4,6 +4,11 @@
 // The hook resumes where the title was left, reports the position to the
 // page every 10 s, on pause and at the end, and sends a last report with
 // sendBeacon when the tab goes away.
+//
+// Subtitles: the page picks a track by name with `player:subtitles` (null
+// turns them off). A track the stream doesn't have (one just downloaded)
+// comes with a new stream, loaded where the video was. The hook tells the
+// page which track is on screen, also when it's changed from Safari's menu.
 
 const REPORT_EVERY_MS = 10_000
 
@@ -56,6 +61,14 @@ export const Player = {
     this.video.addEventListener("ended", this.onEnded)
     window.addEventListener("pagehide", this.onHide)
 
+    this.onTracksChanged = () => this.reportSubtitles()
+    this.onTrackAdded = () => this.applyWanted()
+    this.video.textTracks.addEventListener("change", this.onTracksChanged)
+    this.video.textTracks.addEventListener("addtrack", this.onTrackAdded)
+    this.video.textTracks.addEventListener("removetrack", this.onTracksChanged)
+
+    this.handleEvent("player:subtitles", ({label, src}) => this.showSubtitles(label, src))
+
     this.handleEvent("player:load", ({src, start, item, poster, autoplay}) => {
       this.report(false)
       this.setPoster(poster)
@@ -74,8 +87,48 @@ export const Player = {
     else this.video.removeAttribute("poster")
   },
 
+  subtitleTracks() {
+    return Array.from(this.video.textTracks).filter((t) => t.kind !== "metadata" && t.kind !== "chapters")
+  },
+
+  setSubtitles(label) {
+    for (const track of this.subtitleTracks()) track.mode = track.label === label ? "showing" : "disabled"
+  },
+
+  showSubtitles(label, src) {
+    if (label === null || this.subtitleTracks().some((t) => t.label === label)) {
+      this.wanted = undefined
+      this.setSubtitles(label)
+      this.reportSubtitles()
+      return
+    }
+    if (!src || !this.video.currentSrc) return
+
+    // Not in this stream: the same video again, from where it is, with it.
+    const {currentTime, paused} = this.video
+    this.load(src, currentTime, this.item, !paused)
+    this.wanted = label
+  },
+
+  // Safari adds a new stream's tracks one by one, and picks its default
+  // among them: the one asked for wins whenever it's there, until the next
+  // title or choice.
+  applyWanted() {
+    if (this.wanted === undefined) return
+    if (this.subtitleTracks().some((t) => t.label === this.wanted)) this.setSubtitles(this.wanted)
+  },
+
+  reportSubtitles() {
+    const showing = this.subtitleTracks().find((t) => t.mode === "showing")
+    const label = showing ? showing.label : null
+    if (label === this.reported) return
+    this.reported = label
+    this.pushEvent("subtitles_showing", {label})
+  },
+
   load(src, start, item, autoplay) {
     this.item = item
+    this.wanted = undefined
     this.lastReport = Date.now()
     if (!src) {
       this.video.removeAttribute("src")
@@ -86,8 +139,10 @@ export const Player = {
     this.video.src = src
     this.video.addEventListener("loadedmetadata", () => {
       if (start > 0 && start < this.video.duration - 5) this.video.currentTime = start
+      this.applyWanted()
       if (autoplay) this.video.play().catch(() => {})
     }, {once: true})
+    this.video.addEventListener("canplay", () => this.applyWanted(), {once: true})
   },
 
   position() {
@@ -113,5 +168,8 @@ export const Player = {
   destroyed() {
     this.beacon()
     window.removeEventListener("pagehide", this.onHide)
+    this.video.textTracks.removeEventListener("change", this.onTracksChanged)
+    this.video.textTracks.removeEventListener("addtrack", this.onTrackAdded)
+    this.video.textTracks.removeEventListener("removetrack", this.onTracksChanged)
   },
 }

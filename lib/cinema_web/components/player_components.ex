@@ -2,6 +2,7 @@ defmodule CinemaWeb.PlayerComponents do
   @moduledoc "The player on its black band, and what the pages share about playing."
   use Phoenix.Component
 
+  import CinemaWeb.CoreComponents, only: [modal: 1]
   alias Cinema.Progress
 
   @doc """
@@ -36,6 +37,34 @@ defmodule CinemaWeb.PlayerComponents do
         {render_slot(@overlay)}
       </div>
     </div>
+    """
+  end
+
+  @doc """
+  The Subtitles popup for the file in the player (see
+  `CinemaWeb.SubtitlesComponent`): its subtitles to pick the one on screen,
+  then OpenSubtitles. It pushes `close_subtitles` to close.
+  """
+  attr :file, :map, required: true
+  attr :title, :string, required: true
+  attr :showing, :string, default: nil
+
+  def subtitles_modal(assigns) do
+    ~H"""
+    <.modal id="subtitles-modal" title="Subtitles" on_close="close_subtitles">
+      <:subtitle>{@title}</:subtitle>
+      <div class="modal__body">
+        <.live_component
+          module={CinemaWeb.SubtitlesComponent}
+          id={"subtitles-#{@file.id}"}
+          file={@file}
+          showing={@showing}
+        />
+      </div>
+      <div class="modal__actions">
+        <button type="button" class="link-button" phx-click="close_subtitles">Close</button>
+      </div>
+    </.modal>
     """
   end
 

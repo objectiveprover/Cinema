@@ -3,7 +3,7 @@ defmodule CinemaWeb.PlayerTest do
 
   import Cinema.LibraryFixtures
   alias Cinema.{Catalog, Progress, Repo}
-  alias Cinema.Catalog.{Movie, Show}
+  alias Cinema.Catalog.{Movie, Show, SubtitleFile}
 
   setup_all do
     ensure_clips()
@@ -225,5 +225,120 @@ defmodule CinemaWeb.PlayerTest do
              live(conn, ~p"/shows/#{dark.id}?extra=#{extra.id}")
 
     assert to == path
+  end
+
+  describe "subtitles" do
+    setup %{alien: alien} do
+      file = Catalog.movie_files(alien).versions |> hd()
+
+      english =
+        Repo.insert!(%SubtitleFile{
+          file_id: file.id,
+          path: "Alien (1979) {tmdb-348}/Alien (1979).en.srt",
+          language: "en",
+          source: "release"
+        })
+
+      %{movie_file: file, english: english}
+    end
+
+    test "the popup lists the stored subtitles, with OpenSubtitles under them", %{
+      conn: conn,
+      alien: alien
+    } do
+      {:ok, view, _} = live(conn, ~p"/movies/#{alien.id}")
+      html = view |> element("button", "Subtitles") |> render_click()
+
+      assert has_element?(view, "#subtitles-modal")
+      assert html =~ "Next to the video"
+      [list, search] = String.split(html, "Languages", parts: 2)
+      assert list =~ "English"
+      assert list =~ "Off"
+      assert search =~ ~s(name="languages")
+    end
+
+    test "picking one shows it in the player and closes the popup", %{
+      conn: conn,
+      alien: alien,
+      movie_file: movie_file,
+      english: english
+    } do
+      {:ok, view, _} = live(conn, ~p"/movies/#{alien.id}")
+      view |> element("button", "Subtitles") |> render_click()
+
+      view
+      |> element(~s(#subtitles-modal button[phx-value-id="f#{english.id}"]))
+      |> render_click()
+
+      assert_push_event(view, "player:subtitles", %{label: "English", src: src})
+      assert src =~ ~r|^/stream/#{movie_file.id}/[A-Za-z0-9_-]{16}/master.m3u8$|
+      refute has_element?(view, "#subtitles-modal")
+
+      view |> element("button", "Subtitles") |> render_click()
+      assert has_element?(view, ~s(#subtitles-modal button[aria-pressed="true"]), "English")
+
+      # Changed from the player's own menu.
+      render_hook(view, "subtitles_showing", %{"label" => nil})
+      assert has_element?(view, ~s(#subtitles-modal button[aria-pressed="true"]), "Off")
+
+      view
+      |> element(~s(#subtitles-modal button[phx-value-id="f#{english.id}"]))
+      |> render_click()
+
+      view |> element("button", "Subtitles") |> render_click()
+      view |> element(~s(#subtitles-modal button[phx-value-id=""])) |> render_click()
+      assert_push_event(view, "player:subtitles", %{label: nil})
+    end
+
+    test "a subtitle downloaded from OpenSubtitles is saved next to the video and shown", %{
+      conn: conn,
+      alien: alien,
+      movie_file: movie_file
+    } do
+      Req.Test.stub(Cinema.Metadata.OpenSubtitles, fn conn ->
+        case {conn.method, conn.request_path} do
+          {"GET", "/api/v1/subtitles"} ->
+            Req.Test.json(conn, %{
+              "data" => [
+                %{
+                  "attributes" => %{
+                    "language" => "es",
+                    "release" => "Alien.1979.1080p.BluRay",
+                    "moviehash_match" => false,
+                    "download_count" => 10,
+                    "hearing_impaired" => false,
+                    "foreign_parts_only" => false,
+                    "files" => [%{"file_id" => 7, "file_name" => "Alien.1979.1080p.BluRay.srt"}]
+                  }
+                }
+              ]
+            })
+
+          {"POST", "/api/v1/login"} ->
+            Req.Test.json(conn, %{"token" => "t0k3n"})
+
+          {"POST", "/api/v1/download"} ->
+            Req.Test.json(conn, %{"link" => "https://dl.example/file/7", "remaining" => 19})
+
+          {"GET", "/file/7"} ->
+            Plug.Conn.send_resp(conn, 200, "1\n00:00:01,000 --> 00:00:02,000\nHola\n")
+        end
+      end)
+
+      {:ok, view, _} = live(conn, ~p"/movies/#{alien.id}")
+      view |> element("button", "Subtitles") |> render_click()
+      view |> form("#subtitles-modal form", %{"languages" => "es"}) |> render_submit()
+      view |> element("#subtitles-modal button", "Download") |> render_click()
+
+      assert render(view) =~ "Saved Alien (1979).es.srt next to the video."
+      assert_push_event(view, "player:subtitles", %{label: "Spanish", src: "/stream/" <> _})
+
+      dir = Cinema.Libraries.dir(Cinema.LibraryFixtures.library("Movies"))
+      assert File.read!(Path.join(dir, "Alien (1979) {tmdb-348}/Alien (1979).es.srt")) =~ "Hola"
+      assert Enum.map(Cinema.Subtitles.tracks(movie_file), & &1.name) == ["English", "Spanish"]
+
+      view |> element("button", "Subtitles") |> render_click()
+      assert has_element?(view, ~s(#subtitles-modal button[aria-pressed="true"]), "Spanish")
+    end
   end
 end

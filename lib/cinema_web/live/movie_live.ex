@@ -32,6 +32,7 @@ defmodule CinemaWeb.MovieLive do
            page_title: movie.title,
            fixing: false,
            subtitling: false,
+           subtitle_showing: nil,
            extra: nil,
            playing: nil
          )
@@ -120,10 +121,15 @@ defmodule CinemaWeb.MovieLive do
   def handle_info(message, socket) when message in [:library_changed, :progress_changed],
     do: {:noreply, load(socket)}
 
-  def handle_info({:subtitles_saved, name}, socket),
+  def handle_info({:subtitles_chosen, name}, socket),
+    do: {:noreply, assign(socket, subtitle_showing: name, subtitling: false)}
+
+  def handle_info({:subtitles_saved, file_name, name}, socket),
     do:
       {:noreply,
-       put_flash(socket, :info, "Saved #{name}. It's offered the next time the movie starts.")}
+       socket
+       |> assign(subtitle_showing: name, subtitling: false)
+       |> put_flash(:info, "Saved #{file_name} next to the video.")}
 
   def handle_info({:fixed, movie}, socket) do
     {:noreply,
@@ -144,7 +150,15 @@ defmodule CinemaWeb.MovieLive do
   end
 
   def handle_event("fix", _, socket), do: {:noreply, update(socket, :fixing, &(!&1))}
-  def handle_event("subtitles", _, socket), do: {:noreply, update(socket, :subtitling, &(!&1))}
+  def handle_event("subtitles", _, socket), do: {:noreply, assign(socket, :subtitling, true)}
+
+  def handle_event("close_subtitles", _, socket),
+    do: {:noreply, assign(socket, :subtitling, false)}
+
+  # The player says which subtitles are on screen (also when they're
+  # changed from its own menu).
+  def handle_event("subtitles_showing", %{"label" => label}, socket),
+    do: {:noreply, assign(socket, :subtitle_showing, label)}
 
   def handle_event("refresh", _, socket) do
     case Manage.refresh(socket.assigns.movie) do
@@ -198,6 +212,7 @@ defmodule CinemaWeb.MovieLive do
         <div class="from-7">
           <div class="actions">
             <.link patch={~p"/movies/#{@movie.id}"} class="button">Back to the movie</.link>
+            <button type="button" class="button" phx-click="subtitles">Subtitles</button>
           </div>
         </div>
       </section>
@@ -240,8 +255,13 @@ defmodule CinemaWeb.MovieLive do
               phx-click="watched"
               phx-value-watched="false"
             >Mark unwatched</button>
-            <button :if={@files.versions != []} type="button" class="button" phx-click="subtitles">
-              Find subtitles
+            <button
+              :if={!@extra and @files.versions != []}
+              type="button"
+              class="button"
+              phx-click="subtitles"
+            >
+              Subtitles
             </button>
             <button type="button" class="button" phx-click="fix">Fix match</button>
             <button type="button" class="button" phx-click="refresh">Refresh information</button>
@@ -275,11 +295,11 @@ defmodule CinemaWeb.MovieLive do
         </dl>
       </section>
 
-      <.live_component
-        :if={@subtitling and @files.versions != []}
-        module={CinemaWeb.SubtitlesComponent}
-        id="subtitles"
-        file={hd(@files.versions)}
+      <.subtitles_modal
+        :if={@subtitling and playing_file(@extra, @files) != nil}
+        file={playing_file(@extra, @files)}
+        title={if @extra, do: @extra.title, else: @movie.title}
+        showing={@subtitle_showing}
       />
 
       <.live_component
@@ -397,6 +417,11 @@ defmodule CinemaWeb.MovieLive do
 
   defp main(%{versions: [file | _]}), do: file
   defp main(_), do: nil
+
+  # The file in the player: the extra being played, or the movie's best
+  # version.
+  defp playing_file(nil, files), do: main(files)
+  defp playing_file(extra, _files), do: extra
 
   defp watched?(progress), do: match?(%{finished: true}, progress)
 

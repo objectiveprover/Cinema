@@ -15,19 +15,27 @@ defmodule Cinema.Subtitles do
   @text_codecs ~w(subrip srt ass ssa webvtt mov_text text)
 
   @doc """
-  The text tracks of a file: `%{id, language, name, forced, sdh}`. Ids are
-  `f<n>` for files next to the video and `e<stream index>` for tracks in it.
+  The text tracks of a file: `%{id, language, name, forced, sdh, source}`.
+  Ids are `f<n>` for files next to the video and `e<stream index>` for
+  tracks in it; `source` is where a file came from (`"release"`,
+  `"opensubtitles"`…), or `"embedded"`.
+
+  Tracks in the video come first, then the files next to it in the order
+  they were added, so a new file only ever adds a name: the names of a
+  stream already playing still point at the same tracks.
   """
   def tracks(%MediaFile{} = file) do
-    file = Repo.preload(file, :subtitles)
+    # Read again: a file loaded earlier doesn't know of one just added.
+    file = Repo.preload(file, :subtitles, force: true)
 
     sidecars =
-      for s <- file.subtitles do
+      for s <- Enum.sort_by(file.subtitles, & &1.id) do
         %{
           id: "f#{s.id}",
           language: s.language,
           forced: s.forced,
           sdh: s.sdh,
+          source: s.source,
           name: name(s.language, s.forced, s.sdh, nil)
         }
       end
@@ -43,11 +51,12 @@ defmodule Cinema.Subtitles do
           language: language,
           forced: forced,
           sdh: sdh,
+          source: "embedded",
           name: name(language, forced, sdh, t["title"])
         }
       end
 
-    unique_names(sidecars ++ embedded)
+    unique_names(embedded ++ sidecars)
   end
 
   defp forced_title?(title), do: is_binary(title) and String.downcase(title) =~ "forced"
@@ -87,11 +96,15 @@ defmodule Cinema.Subtitles do
   @doc """
   The track shown when playback starts: in the first preferred language that
   has one, a full track, else SDH, else forced. Nil when no preferred
-  language has subtitles (or none are preferred).
+  language has subtitles (or none are preferred). Files next to the video
+  come before tracks in it.
   """
   def default(tracks, languages \\ Settings.get(:subtitle_languages)) do
     Enum.find_value(languages, fn lang ->
-      in_lang = Enum.filter(tracks, &(&1.language == lang))
+      in_lang =
+        tracks
+        |> Enum.filter(&(&1.language == lang))
+        |> Enum.sort_by(&String.starts_with?(&1.id, "e"))
 
       (Enum.find(in_lang, &(not &1.forced and not &1.sdh)) || Enum.find(in_lang, & &1.sdh) ||
          List.first(in_lang))
