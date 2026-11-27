@@ -30,9 +30,9 @@ defmodule CinemaWeb.SubtitlesComponent do
   end
 
   @impl true
-  def handle_event("show", %{"id" => ""}, socket), do: {:noreply, show(socket, nil)}
+  def handle_event("show", %{"track" => ""}, socket), do: {:noreply, show(socket, nil)}
 
-  def handle_event("show", %{"id" => id}, socket) do
+  def handle_event("show", %{"track" => id}, socket) do
     case Enum.find(socket.assigns.tracks, &(&1.id == id)) do
       nil -> {:noreply, socket}
       track -> {:noreply, show(socket, track.name)}
@@ -89,17 +89,14 @@ defmodule CinemaWeb.SubtitlesComponent do
     ~H"""
     <div id={@id}>
       <.modal_row label="On screen">
-        <div class="picks">
-          <.track_pick id="" name="Off" showing={@showing == nil} target={@myself} />
-          <.track_pick
-            :for={track <- @tracks}
-            id={track.id}
-            name={track.name}
-            note={origin(track.source)}
-            showing={@showing == track.name}
-            target={@myself}
-          />
-        </div>
+        <form :if={@tracks != []} id={"#{@id}-showing"} phx-change="show" phx-target={@myself}>
+          <select class="select select--inline" name="track" aria-label="On screen">
+            <option value="" selected={@showing == nil}>Off</option>
+            <option :for={track <- @tracks} value={track.id} selected={@showing == track.name}>
+              {track.name} · {origin(track.source)}
+            </option>
+          </select>
+        </form>
         <p :if={@tracks == []} class="field__hint">This video has no text subtitles yet.</p>
       </.modal_row>
 
@@ -142,32 +139,6 @@ defmodule CinemaWeb.SubtitlesComponent do
         </ul>
       </.modal_row>
     </div>
-    """
-  end
-
-  attr :id, :string, required: true
-  attr :name, :string, required: true
-  attr :note, :string, default: nil
-  attr :showing, :boolean, required: true
-  attr :target, :any, required: true
-
-  defp track_pick(assigns) do
-    ~H"""
-    <button
-      type="button"
-      class="pick"
-      phx-click="show"
-      phx-value-id={@id}
-      phx-target={@target}
-      disabled={@showing}
-      aria-pressed={to_string(@showing)}
-    >
-      <span>
-        <span class="pick__name">{@name}</span>
-        <span :if={@note} class="small muted">{@note}</span>
-      </span>
-      <span class="small muted">{if @showing, do: "Showing"}</span>
-    </button>
     """
   end
 

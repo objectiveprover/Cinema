@@ -31,7 +31,6 @@ defmodule CinemaWeb.ShowLive do
                fixing: false,
                subtitling: false,
                subtitle_showing: nil,
-               versioning: false,
                episode: nil,
                file: nil,
                extra: nil,
@@ -258,21 +257,14 @@ defmodule CinemaWeb.ShowLive do
 
   def handle_event("set_kind", %{"kind" => kind}, socket) do
     case Catalog.set_show_kind(socket.assigns.show, kind) do
-      {:ok, _} -> {:noreply, socket |> assign(:editing, nil) |> load()}
+      {:ok, _} -> {:noreply, load(socket)}
       {:error, message} -> {:noreply, put_flash(socket, :error, inspect(message))}
     end
   end
 
   def handle_event("subtitles", _, socket), do: {:noreply, assign(socket, :subtitling, true)}
 
-  def handle_event("versions", _, socket), do: {:noreply, assign(socket, :versioning, true)}
-
-  def handle_event("close_versions", _, socket),
-    do: {:noreply, assign(socket, :versioning, false)}
-
-  def handle_event("version", %{"id" => id}, %{assigns: %{episode: %{} = episode}} = socket) do
-    socket = assign(socket, :versioning, false)
-
+  def handle_event("version", %{"file_id" => id}, %{assigns: %{episode: %{} = episode}} = socket) do
     case Enum.find(Map.get(socket.assigns.versions, episode.id, []), &(to_string(&1.id) == id)) do
       nil ->
         {:noreply, socket}
@@ -285,7 +277,7 @@ defmodule CinemaWeb.ShowLive do
     end
   end
 
-  def handle_event("version", _, socket), do: {:noreply, assign(socket, :versioning, false)}
+  def handle_event("version", _, socket), do: {:noreply, socket}
 
   def handle_event("close_subtitles", _, socket),
     do: {:noreply, assign(socket, :subtitling, false)}
@@ -431,14 +423,11 @@ defmodule CinemaWeb.ShowLive do
           <div class="actions">
             <.watched_button ids={[@episode.id]} watched={finished?(@progress, @episode.id)} label="" />
             <button :if={@file} type="button" class="button" phx-click="subtitles">Subtitles</button>
-            <button
-              :if={length(Map.get(@versions, @episode.id, [])) > 1}
-              type="button"
-              class="button"
-              phx-click="versions"
-            >
-              Versions
-            </button>
+            <.version_select
+              :if={@file != nil and length(Map.get(@versions, @episode.id, [])) > 1}
+              versions={Map.get(@versions, @episode.id, [])}
+              current={@file}
+            />
             <button
               :if={@file}
               type="button"
@@ -464,13 +453,6 @@ defmodule CinemaWeb.ShowLive do
         file={@extra || @file}
         title={subtitles_title(@extra, @episode, @file)}
         showing={@subtitle_showing}
-      />
-
-      <.versions_modal
-        :if={@versioning and !@extra and @file != nil}
-        versions={Map.get(@versions, @episode.id, [])}
-        current={@file}
-        title={subtitles_title(nil, @episode, @file)}
       />
 
       <dl class="credits rule-2" style="margin-top: var(--space-4)">
@@ -523,19 +505,17 @@ defmodule CinemaWeb.ShowLive do
         <:subtitle>{@show.name}</:subtitle>
         <div class="modal__body">
           <.modal_row label="Type">
-            <div class="picks">
-              <button
-                :for={{value, label} <- ShowKind.all()}
-                type="button"
-                class="pick"
-                phx-click="set_kind"
-                phx-value-kind={value}
-                disabled={value == @show.kind}
-              >
-                <span class="pick__name">{label}</span>
-                <span class="small muted">{if value == @show.kind, do: "Current"}</span>
-              </button>
-            </div>
+            <form id="show-kind-form" phx-change="set_kind">
+              <select class="select select--inline" name="kind" aria-label="Type">
+                <option
+                  :for={{value, label} <- ShowKind.all()}
+                  value={value}
+                  selected={value == @show.kind}
+                >
+                  {label}
+                </option>
+              </select>
+            </form>
             <p class="field__hint">
               An anthology's seasons can each come from their own TMDB entry, and show their names.
             </p>

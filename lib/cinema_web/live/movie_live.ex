@@ -34,7 +34,6 @@ defmodule CinemaWeb.MovieLive do
            fixing: false,
            subtitling: false,
            subtitle_showing: nil,
-           versioning: false,
            file: nil,
            extra: nil,
            playing: nil
@@ -177,13 +176,7 @@ defmodule CinemaWeb.MovieLive do
   def handle_event("close_subtitles", _, socket),
     do: {:noreply, assign(socket, :subtitling, false)}
 
-  def handle_event("versions", _, socket), do: {:noreply, assign(socket, :versioning, true)}
-
-  def handle_event("close_versions", _, socket),
-    do: {:noreply, assign(socket, :versioning, false)}
-
-  def handle_event("version", %{"id" => id}, socket) do
-    socket = assign(socket, :versioning, false)
+  def handle_event("version", %{"file_id" => id}, socket) do
     movie = socket.assigns.movie
 
     case Enum.find(socket.assigns.files.versions, &(to_string(&1.id) == id)) do
@@ -300,14 +293,11 @@ defmodule CinemaWeb.MovieLive do
             >
               Subtitles
             </button>
-            <button
-              :if={!@extra and length(@files.versions) > 1}
-              type="button"
-              class="button"
-              phx-click="versions"
-            >
-              Versions
-            </button>
+            <.version_select
+              :if={!@extra and @file != nil and length(@files.versions) > 1}
+              versions={@files.versions}
+              current={@file}
+            />
             <button type="button" class="button" phx-click="fix">Fix match</button>
             <button type="button" class="button" phx-click="refresh">Refresh information</button>
             <button
@@ -345,13 +335,6 @@ defmodule CinemaWeb.MovieLive do
         file={@extra || @file}
         title={if @extra, do: @extra.title, else: @movie.title}
         showing={@subtitle_showing}
-      />
-
-      <.versions_modal
-        :if={@versioning and !@extra and @file != nil}
-        versions={@files.versions}
-        current={@file}
-        title={@movie.title}
       />
 
       <.live_component

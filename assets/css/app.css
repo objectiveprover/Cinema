@@ -423,6 +423,16 @@ textarea {
   height: 2.4rem;
 }
 
+/* A dropdown sized to its options, as tall as a button beside it. */
+.select--inline {
+  width: auto;
+  max-width: 100%;
+  height: auto;
+  padding: 0.35rem 0.8rem;
+  font-size: var(--t-small);
+  line-height: 1.3;
+}
+
 .input--short {
   width: 6rem;
 }
@@ -703,12 +713,6 @@ body:has(.modal[open]) {
   cursor: pointer;
 }
 
-/* A second line under a pick's name: what tells it apart. */
-.pick__detail {
-  display: block;
-  overflow-wrap: anywhere;
-}
-
 .pick--poster {
   grid-template-columns: 3rem minmax(0, 1fr) auto;
   align-items: center;
@@ -786,11 +790,6 @@ body:has(.modal[open]) {
 
 .episode-move__line .video__path {
   display: block;
-}
-
-.episode-move__targets {
-  margin-top: var(--space-1);
-  padding-left: var(--space-3);
 }
 
 .field--inline {

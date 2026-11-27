@@ -70,48 +70,28 @@ defmodule CinemaWeb.PlayerComponents do
   end
 
   @doc """
-  The Versions popup: every version of the video in the player, best
-  first, to pick the one that plays. It pushes `version` with the file's
-  id, and `close_versions` to close.
+  The version dropdown: every version of the video in the player, best
+  first, to pick the one that plays. Changing it pushes `version` with the
+  file's id as `file_id`.
   """
   attr :versions, :list, required: true
   attr :current, :map, required: true
-  attr :title, :string, required: true
 
-  def versions_modal(assigns) do
+  def version_select(assigns) do
     ~H"""
-    <.modal id="versions-modal" title="Versions" on_close="close_versions">
-      <:subtitle>{@title}</:subtitle>
-      <div class="modal__body">
-        <div class="picks">
-          <button
-            :for={file <- @versions}
-            type="button"
-            class="pick"
-            phx-click="version"
-            phx-value-id={file.id}
-            disabled={file.id == @current.id}
-          >
-            <span>
-              <span class="pick__name">{version(file)}</span>
-              <span class="pick__detail small muted">
-                {[audio(file.probe), Path.basename(file.path)]
-                |> Enum.reject(&(&1 in [nil, ""]))
-                |> Enum.join(" · ")}
-              </span>
-            </span>
-            <span class="small muted num">
-              {[file.id == @current.id && "Playing", size(file.size)]
-              |> Enum.reject(&(&1 in [nil, false]))
-              |> Enum.join(" · ")}
-            </span>
-          </button>
-        </div>
-      </div>
-      <div class="modal__actions">
-        <button type="button" class="link-button" phx-click="close_versions">Close</button>
-      </div>
-    </.modal>
+    <form id="version-form" phx-change="version">
+      <select class="select select--inline" name="file_id" aria-label="Version">
+        <option
+          :for={file <- @versions}
+          value={file.id}
+          selected={file.id == @current.id}
+        >
+          {[version(file), audio(file.probe), size(file.size)]
+          |> Enum.reject(&(&1 in [nil, ""]))
+          |> Enum.join(" · ")}
+        </option>
+      </select>
+    </form>
     """
   end
 

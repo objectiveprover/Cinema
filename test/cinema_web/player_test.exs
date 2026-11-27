@@ -267,26 +267,26 @@ defmodule CinemaWeb.PlayerTest do
       view |> element("button", "Subtitles") |> render_click()
 
       view
-      |> element(~s(#subtitles-modal button[phx-value-id="f#{english.id}"]))
-      |> render_click()
+      |> form("#subtitles-modal form[phx-change=show]", %{track: "f#{english.id}"})
+      |> render_change()
 
       assert_push_event(view, "player:subtitles", %{label: "English", src: src})
       assert src =~ ~r|^/stream/#{movie_file.id}/[A-Za-z0-9_-]{16}/master.m3u8$|
       refute has_element?(view, "#subtitles-modal")
 
       view |> element("button", "Subtitles") |> render_click()
-      assert has_element?(view, ~s(#subtitles-modal button[aria-pressed="true"]), "English")
+      assert has_element?(view, "#subtitles-modal option[selected]", "English")
 
       # Changed from the player's own menu.
       render_hook(view, "subtitles_showing", %{"label" => nil})
-      assert has_element?(view, ~s(#subtitles-modal button[aria-pressed="true"]), "Off")
+      assert has_element?(view, "#subtitles-modal option[selected]", "Off")
 
       view
-      |> element(~s(#subtitles-modal button[phx-value-id="f#{english.id}"]))
-      |> render_click()
+      |> form("#subtitles-modal form[phx-change=show]", %{track: "f#{english.id}"})
+      |> render_change()
 
       view |> element("button", "Subtitles") |> render_click()
-      view |> element(~s(#subtitles-modal button[phx-value-id=""])) |> render_click()
+      view |> form("#subtitles-modal form[phx-change=show]", %{track: ""}) |> render_change()
       assert_push_event(view, "player:subtitles", %{label: nil})
     end
 
@@ -327,7 +327,11 @@ defmodule CinemaWeb.PlayerTest do
 
       {:ok, view, _} = live(conn, ~p"/movies/#{alien.id}")
       view |> element("button", "Subtitles") |> render_click()
-      view |> form("#subtitles-modal form", %{"languages" => "es"}) |> render_submit()
+
+      view
+      |> form("#subtitles-modal form[phx-submit=search]", %{"languages" => "es"})
+      |> render_submit()
+
       view |> element("#subtitles-modal button", "Download") |> render_click()
 
       assert render(view) =~ "Saved Alien (1979).es.srt next to the video."
@@ -338,7 +342,7 @@ defmodule CinemaWeb.PlayerTest do
       assert Enum.map(Cinema.Subtitles.tracks(movie_file), & &1.name) == ["English", "Spanish"]
 
       view |> element("button", "Subtitles") |> render_click()
-      assert has_element?(view, ~s(#subtitles-modal button[aria-pressed="true"]), "Spanish")
+      assert has_element?(view, "#subtitles-modal option[selected]", "Spanish")
     end
   end
 
@@ -349,7 +353,7 @@ defmodule CinemaWeb.PlayerTest do
       %{alien: alien, dark: dark}
     end
 
-    test "a movie plays its best version; another one is picked in the Versions popup", %{
+    test "a movie plays its best version; another one is picked in the version dropdown", %{
       conn: conn,
       alien: alien
     } do
@@ -367,18 +371,15 @@ defmodule CinemaWeb.PlayerTest do
       {:ok, view, html} = live(conn, ~p"/movies/#{alien.id}")
       assert html =~ "/stream/#{best.id}/"
 
-      view |> element("button", "Versions") |> render_click()
-      assert has_element?(view, "#versions-modal button[disabled]", "1080p")
-      assert has_element?(view, "#versions-modal button:not([disabled])", "MKV")
+      assert has_element?(view, "#version-form option[selected]", "1080p")
+      assert has_element?(view, ~s(#version-form option[value="#{other.id}"]), "MKV")
 
-      view
-      |> element(~s(#versions-modal button[phx-value-id="#{other.id}"]))
-      |> render_click()
+      view |> form("#version-form", %{file_id: other.id}) |> render_change()
 
       assert_patch(view, ~p"/movies/#{alien.id}?version=#{other.id}")
       assert_push_event(view, "player:load", %{src: "/stream/" <> src, resume: true})
       assert String.starts_with?(src, "#{other.id}/")
-      refute has_element?(view, "#versions-modal")
+      assert has_element?(view, ~s(#version-form option[selected][value="#{other.id}"]))
 
       # The pick stays while an extra plays and after.
       render_patch(view, ~p"/movies/#{alien.id}?extra=#{extra.id}")
@@ -398,7 +399,7 @@ defmodule CinemaWeb.PlayerTest do
 
       assert_push_event(view, "player:load", %{src: "/stream/" <> src})
       assert String.starts_with?(src, "#{other.id}/")
-      refute has_element?(view, "button", "Versions")
+      refute has_element?(view, "#version-form")
     end
 
     test "an episode with two versions can play either", %{conn: conn, dark: dark} do
@@ -410,11 +411,7 @@ defmodule CinemaWeb.PlayerTest do
       assert html =~ "/stream/#{best.id}/"
       assert has_element?(view, "button", "Remove version")
 
-      view |> element("button", "Versions") |> render_click()
-
-      view
-      |> element(~s(#versions-modal button[phx-value-id="#{other.id}"]))
-      |> render_click()
+      view |> form("#version-form", %{file_id: other.id}) |> render_change()
 
       assert_patch(view, ~p"/shows/#{dark.id}/s/1/e/1?version=#{other.id}")
       assert_push_event(view, "player:load", %{src: "/stream/" <> src, resume: true})
@@ -422,7 +419,7 @@ defmodule CinemaWeb.PlayerTest do
 
       # Another episode has one file: no choice there.
       render_patch(view, ~p"/shows/#{dark.id}/s/2/e/1")
-      refute has_element?(view, "button", "Versions")
+      refute has_element?(view, "#version-form")
       assert has_element?(view, "button", "Remove episode")
     end
   end

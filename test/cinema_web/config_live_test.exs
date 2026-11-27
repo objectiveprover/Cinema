@@ -312,10 +312,10 @@ defmodule CinemaWeb.ConfigLiveTest do
 
       html = view |> element("button[phx-click=open_edit]") |> render_click()
       assert html =~ ~s(id="edit-modal")
-      assert has_element?(view, "#edit-modal button.pick[disabled]", "Season 1")
-      assert has_element?(view, "#edit-modal button.pick", "Specials")
+      assert has_element?(view, "#move-season-form option[selected]", "Season 1")
+      assert has_element?(view, "#move-season-form option", "Specials")
 
-      view |> element("#edit-modal button.pick", "Season 2") |> render_click()
+      view |> form("#move-season-form", %{season: "2"}) |> render_change()
       refute has_element?(view, "dialog")
 
       assert %{manual: %{"Dark (2017)/Dark.S01E09.mkv" => choice}} = Import.get!(item.id)
@@ -385,33 +385,26 @@ defmodule CinemaWeb.ConfigLiveTest do
       assert has_element?(view, "#season-edit-modal .modal-row", "Episodes")
       refute has_element?(view, "#season-edit-modal button", "Save")
 
-      view
-      |> element(
-        "#season-edit-modal button[phx-value-path='Dark (2017)/Dark.S01E09.mkv']",
-        "Move"
-      )
-      |> render_click()
-
       # Every other season of the show, not the one it's in.
-      refute has_element?(view, "#season-edit-modal button[phx-click=stage_move]", "Season 1")
-      assert has_element?(view, "#season-edit-modal button[phx-click=stage_move]", "Specials")
+      assert has_element?(view, "#move-episode-0 option[selected]", "Stays in Season 1")
+      refute has_element?(view, "#move-episode-0 option", "To Season 1")
+      assert has_element?(view, "#move-episode-0 option", "To Specials")
 
-      view
-      |> element("#season-edit-modal button[phx-click=stage_move]", "Season 2")
-      |> render_click()
+      # Each episode's dropdown, in the season's order: E08, E09, E10.
+      move = fn i, season ->
+        view |> form("#move-episode-#{i}", %{season: season}) |> render_change()
+      end
 
-      assert has_element?(view, "#season-edit-modal", "To Season 2")
+      assert has_element?(view, ~s{#move-episode-1 input[value="Dark (2017)/Dark.S01E09.mkv"]})
 
-      view
-      |> element(
-        "#season-edit-modal button[phx-value-path='Dark (2017)/Dark.S01E10.mkv']",
-        "Move"
-      )
-      |> render_click()
+      move.(1, "2")
+      assert has_element?(view, "#season-edit-modal option[selected]", "To Season 2")
 
-      view
-      |> element("#season-edit-modal button[phx-click=stage_move]", "Season 2")
-      |> render_click()
+      # Back where it was, then moved again.
+      move.(2, "0")
+      move.(2, "")
+      assert has_element?(view, "#season-edit-modal button", "Save")
+      move.(2, "2")
 
       view |> element("#season-edit-modal button", "Save") |> render_click()
       refute has_element?(view, "dialog")

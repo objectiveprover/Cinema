@@ -106,16 +106,15 @@ defmodule CinemaWeb.PagesTest do
       assert html =~ "Refresh from TMDB"
       assert html =~ "Move to the trash"
 
-      view |> element("#show-edit button.pick", "Anthology") |> render_click()
+      view |> form("#show-kind-form", %{kind: "anthology"}) |> render_change()
       assert Repo.reload!(dark).kind == "anthology"
+      assert has_element?(view, "#show-kind-form option[selected]", "Anthology")
 
       html = render(view)
-      refute html =~ ~s(id="show-edit")
       assert html =~ "Anthology"
       assert html =~ "Season 1: Origins"
 
       # Fixing the match happens in the same popup.
-      view |> element("button", "Edit") |> render_click()
       html = view |> element("#show-edit button", "Choose another title") |> render_click()
       assert html =~ ~s(id="show-fix")
       assert has_element?(view, "#fix-match form")

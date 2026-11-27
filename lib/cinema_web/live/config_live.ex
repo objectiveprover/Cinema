@@ -172,7 +172,7 @@ defmodule CinemaWeb.ConfigLive do
     {:noreply, assign(socket, :modal, modal)}
   end
 
-  def handle_event("move_season", %{"id" => id, "path" => path, "season" => season}, socket) do
+  def handle_event("move_season", %{"item_id" => id, "path" => path, "season" => season}, socket) do
     item = Import.get!(id)
     file = held_file(item, path)
     Import.choose(item, path, %{"tmdb_id" => file["tmdb_id"], "season" => season})
@@ -239,7 +239,6 @@ defmodule CinemaWeb.ConfigLive do
             picked: nil,
             episodes: Enum.find(series.seasons, %{rows: []}, &(&1.number == n)).rows,
             targets: season_targets(series, n),
-            moving: nil,
             moves: %{}
           }
           |> search_sources(series.name)
@@ -249,11 +248,14 @@ defmodule CinemaWeb.ConfigLive do
   end
 
   # Moving a season's episodes to other seasons: each move is staged in the
-  # popup, then saved together.
-  def handle_event("move_episode", %{"path" => path}, %{assigns: %{modal: modal}} = socket) do
-    moving = if modal.moving == path, do: nil, else: path
-    {:noreply, assign(socket, :modal, %{modal | moving: moving})}
-  end
+  # popup with the episode's dropdown ("" keeps it where it is), then saved
+  # together.
+  def handle_event(
+        "stage_move",
+        %{"path" => path, "season" => ""},
+        %{assigns: %{modal: modal}} = socket
+      ),
+      do: {:noreply, assign(socket, :modal, %{modal | moves: Map.delete(modal.moves, path)})}
 
   def handle_event(
         "stage_move",
@@ -261,11 +263,8 @@ defmodule CinemaWeb.ConfigLive do
         %{assigns: %{modal: modal}} = socket
       ) do
     moves = Map.put(modal.moves, path, String.to_integer(n))
-    {:noreply, assign(socket, :modal, %{modal | moves: moves, moving: nil})}
+    {:noreply, assign(socket, :modal, %{modal | moves: moves})}
   end
-
-  def handle_event("unstage_move", %{"path" => path}, %{assigns: %{modal: modal}} = socket),
-    do: {:noreply, assign(socket, :modal, %{modal | moves: Map.delete(modal.moves, path)})}
 
   def handle_event("save_moves", _, %{assigns: %{modal: modal}} = socket) do
     modal.episodes
@@ -308,6 +307,8 @@ defmodule CinemaWeb.ConfigLive do
         {:noreply, put_flash(socket, :error, message)}
     end
   end
+
+  def handle_event("pick_source_season", %{"season" => ""}, socket), do: {:noreply, socket}
 
   def handle_event("pick_source_season", %{"season" => n}, %{assigns: %{modal: modal}} = socket),
     do: apply_source(socket, modal, modal.picked.tmdb_id, String.to_integer(n))
@@ -1210,27 +1211,24 @@ defmodule CinemaWeb.ConfigLive do
       <div class="modal__body">
         <.modal_row :if={@modal.item.library.kind == "shows"} label="Season">
           <p :if={@modal.seasons == []} class="muted">No seasons of this show are catalogued.</p>
-          <div :if={@modal.seasons != []} class="picks">
-            <button
-              :for={s <- @modal.seasons}
-              type="button"
-              class="pick"
-              phx-click="move_season"
-              phx-value-id={@modal.item.id}
-              phx-value-path={@modal.file["path"]}
-              phx-value-season={s.season_number}
-              disabled={s.season_number == Attention.season_of(@modal.file)}
-            >
-              <span class="pick__name">
-                {season_title(@modal.show_kind, s.season_number, s.name)}
-              </span>
-              <span class="small muted">
-                {if s.season_number == Attention.season_of(@modal.file),
-                  do: "Current",
-                  else: s.episode_count && "#{s.episode_count} #{plural(s.episode_count, "episode")}"}
-              </span>
-            </button>
-          </div>
+          <form :if={@modal.seasons != []} id="move-season-form" phx-change="move_season">
+            <input type="hidden" name="item_id" value={@modal.item.id} />
+            <input type="hidden" name="path" value={@modal.file["path"]} />
+            <select class="select select--inline" name="season" aria-label="Season">
+              <option
+                :for={s <- @modal.seasons}
+                value={s.season_number}
+                selected={s.season_number == Attention.season_of(@modal.file)}
+              >
+                {[
+                  season_title(@modal.show_kind, s.season_number, s.name),
+                  s.episode_count && "#{s.episode_count} #{plural(s.episode_count, "episode")}"
+                ]
+                |> Enum.reject(&(&1 in [nil, false]))
+                |> Enum.join(" · ")}
+              </option>
+            </select>
+          </form>
           <p class="field__hint">The file keeps its episode number in the season you pick.</p>
         </.modal_row>
         <.modal_row label="Extra">
@@ -1287,73 +1285,58 @@ defmodule CinemaWeb.ConfigLive do
 
           <div :if={@modal.picked}>
             <p class="label">Which season of {@modal.picked.name}?</p>
-            <div class="picks">
-              <button
-                :for={s <- @modal.picked.seasons}
-                type="button"
-                class="pick"
-                phx-click="pick_source_season"
-                phx-value-season={s.number}
-              >
-                <span class="pick__name">{s.name || season(s.number)}</span>
-                <span class="small muted num">
+            <form id="source-season-form" phx-change="pick_source_season">
+              <select class="select select--inline" name="season" aria-label="Season">
+                <option value="" selected>Choose a season…</option>
+                <option :for={s <- @modal.picked.seasons} value={s.number}>
                   {[
+                    s.name || season(s.number),
                     s.year,
                     s.episode_count && "#{s.episode_count} #{plural(s.episode_count, "episode")}"
                   ]
-                  |> Enum.reject(&is_nil/1)
+                  |> Enum.reject(&(&1 in [nil, false]))
                   |> Enum.join(" · ")}
-                </span>
-              </button>
-            </div>
+                </option>
+              </select>
+            </form>
           </div>
         </.modal_row>
 
         <.modal_row :if={@modal.episodes != []} label="Episodes">
           <div class="picks">
-            <div :for={row <- @modal.episodes} class="episode-move">
+            <div :for={{row, i} <- Enum.with_index(@modal.episodes)} class="episode-move">
               <div class="episode-move__line">
                 <span>
                   {row.file["episode_label"] || Path.basename(row.file["path"])}
                   <span class="small muted video__path">{row.file["path"]}</span>
                 </span>
-                <span :if={to = @modal.moves[row.file["path"]]} class="small">
-                  To {season_title(@modal.series.kind, to, target_name(@modal.targets, to))}
-                  <button
-                    type="button"
-                    class="link-button small"
-                    phx-click="unstage_move"
-                    phx-value-path={row.file["path"]}
-                  >
-                    Undo
-                  </button>
-                </span>
-                <button
-                  :if={!@modal.moves[row.file["path"]]}
-                  type="button"
-                  class="button"
-                  phx-click="move_episode"
-                  phx-value-path={row.file["path"]}
-                  aria-expanded={to_string(@modal.moving == row.file["path"])}
+                <form
+                  :if={@modal.targets != []}
+                  id={"move-episode-#{i}"}
+                  phx-change="stage_move"
                 >
-                  Move…
-                </button>
-              </div>
-              <div :if={@modal.moving == row.file["path"]} class="picks episode-move__targets">
-                <p :if={@modal.targets == []} class="muted">This show has no other season.</p>
-                <button
-                  :for={{n, name} <- @modal.targets}
-                  type="button"
-                  class="pick"
-                  phx-click="stage_move"
-                  phx-value-path={row.file["path"]}
-                  phx-value-season={n}
-                >
-                  <span class="pick__name">{season_title(@modal.series.kind, n, name)}</span>
-                </button>
+                  <input type="hidden" name="path" value={row.file["path"]} />
+                  <select class="select select--inline" name="season" aria-label="Move to">
+                    <option value="" selected={!@modal.moves[row.file["path"]]}>
+                      Stays in {season_title(
+                        @modal.series.kind,
+                        @modal.season,
+                        target_name(@modal.targets, @modal.season)
+                      )}
+                    </option>
+                    <option
+                      :for={{n, name} <- @modal.targets}
+                      value={n}
+                      selected={@modal.moves[row.file["path"]] == n}
+                    >
+                      To {season_title(@modal.series.kind, n, name)}
+                    </option>
+                  </select>
+                </form>
               </div>
             </div>
           </div>
+          <p :if={@modal.targets == []} class="muted">This show has no other season.</p>
           <p class="field__hint">An episode keeps its number in the season it moves to.</p>
         </.modal_row>
       </div>
