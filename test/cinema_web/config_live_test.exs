@@ -130,6 +130,57 @@ defmodule CinemaWeb.ConfigLiveTest do
     refute html =~ "Alien.1979.mkv"
   end
 
+  test "recent imports say how many videos and subtitles they brought in", %{conn: conn} do
+    ensure_clips()
+    fresh_media()
+
+    drop("TV Shows", [
+      {"Dark.S01E01/Dark.S01E01.mkv", :video},
+      {"Dark.S01E01/Dark.S01E01.en.srt", "1\n00:00:01,000 --> 00:00:02,000\nHi\n"}
+    ])
+
+    assert %{status: "done"} = import!("TV Shows", "Dark.S01E01")
+    drop("TV Shows", [{"Dark.S01E01.WEB.es.srt", "1\n00:00:01,000 --> 00:00:02,000\nHola\n"}])
+    assert %{status: "done"} = import!("TV Shows", "Dark.S01E01.WEB.es.srt")
+
+    {:ok, _view, html} = live(conn, ~p"/config/import")
+    assert html =~ "1 video, 1 subtitle"
+    assert html =~ ~r/TV Shows · 1 subtitle ·/
+
+    # Both imports link to the show; neither shows its inbox name.
+    dark = Repo.get_by!(Cinema.Catalog.Show, tmdb_id: 70_523)
+    assert links(html, ~p"/shows/#{dark.id}") == 2
+    refute html =~ "Dark.S01E01.WEB.es.srt"
+  end
+
+  test "an older import of subtitles alone links to the title its name clearly points to",
+       %{conn: conn} do
+    ensure_clips()
+    fresh_media()
+    imported!("TV Shows", "Dark.S01E01.mkv")
+    dark = Repo.get_by!(Cinema.Catalog.Show, tmdb_id: 70_523)
+    shows = library("TV Shows")
+
+    # As recorded before the title was: no titles.
+    for name <- ["Dark 1080p", "Darker 1080p"] do
+      Repo.insert!(%Cinema.Import.Item{
+        library_id: shows.id,
+        inbox_path: name,
+        fingerprint: name,
+        status: "done",
+        result: %{"titles" => [], "videos" => 0, "subtitles" => 1, "trashed" => 0}
+      })
+    end
+
+    {:ok, _view, html} = live(conn, ~p"/config/import")
+    # The video's import and "Dark 1080p" link to Dark; "Darker" matches nothing.
+    assert links(html, ~p"/shows/#{dark.id}") == 2
+    refute html =~ ~r/>\s*Dark 1080p/
+    assert html =~ "Darker 1080p"
+  end
+
+  defp links(html, href), do: length(String.split(html, ~s(href="#{href}"))) - 1
+
   test "settings are saved", %{conn: conn} do
     {:ok, view, _} = live(conn, ~p"/config/settings")
     html = view |> form("#settings", settings: %{trash_days: "9"}) |> render_submit()

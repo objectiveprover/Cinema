@@ -1439,11 +1439,18 @@ defmodule CinemaWeb.ConfigLive do
   defp status_label("done"), do: "Imported"
   defp status_label("discarded"), do: "Discarded"
 
-  defp summary(%{status: "done", result: %{"videos" => videos} = result}) do
-    extras = result["extras"] || 0
-
-    "#{videos} #{plural(videos, "video")}" <>
-      if(extras > 0, do: ", #{extras} #{plural(extras, "extra")}", else: "")
+  # What a finished import brought in: "2 videos, 3 subtitles, 1 extra",
+  # leaving out what it had none of (a release of subtitles alone has no
+  # videos). Imports from before subtitles were counted show none.
+  defp summary(%{status: "done", result: %{"videos" => _} = result}) do
+    [{"videos", "video"}, {"subtitles", "subtitle"}, {"extras", "extra"}]
+    |> Enum.map(fn {key, word} -> {result[key] || 0, word} end)
+    |> Enum.filter(fn {count, _} -> count > 0 end)
+    |> Enum.map_join(", ", fn {count, word} -> "#{count} #{plural(count, word)}" end)
+    |> case do
+      "" -> status_label("done")
+      text -> text
+    end
   end
 
   defp summary(item), do: item.message || status_label(item.status)

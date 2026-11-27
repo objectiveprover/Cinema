@@ -63,6 +63,30 @@ defmodule Cinema.Catalog do
   end
 
   @doc """
+  The titles of `library` called `name` (compared as `Match.normalize/1`
+  does: case, punctuation and a leading article don't matter), from `year`
+  when it's given. Each has only its id, name and year.
+  """
+  def named(library, name, year) do
+    key = Match.normalize(name)
+
+    library
+    |> base()
+    |> select_name(library)
+    |> Repo.all()
+    |> Enum.filter(&(Match.normalize(name_of(&1)) == key and year in [nil, &1.year]))
+  end
+
+  defp select_name(query, %Library{kind: "movies"}),
+    do: select(query, [title: t], struct(t, [:id, :title, :year]))
+
+  defp select_name(query, %Library{kind: "shows"}),
+    do: select(query, [title: t], struct(t, [:id, :name, :year]))
+
+  defp name_of(%Movie{title: title}), do: title
+  defp name_of(%Show{name: name}), do: name
+
+  @doc """
   The titles of a library, filtered and sorted. Options (all optional):
   `sort` ("title", "year", "added"), `genre`, `q` (search), `unwatched`.
   """

@@ -5,7 +5,7 @@ defmodule Cinema.Import do
   The work itself is `Cinema.Import.Run`, run by `Cinema.Import.Job`.
   """
   import Ecto.Query
-  alias Cinema.{Catalog, Match, Repo, TMDB}
+  alias Cinema.{Catalog, Match, Parse, Repo, TMDB}
   alias Cinema.Catalog.{SeasonSource, ShowKind}
   alias Cinema.Import.{Item, Job}
 
@@ -43,11 +43,28 @@ defmodule Cinema.Import do
 
     titles = items |> Enum.flat_map(&title_refs/1) |> Catalog.by_refs()
 
-    Enum.map(
-      items,
-      &{&1, &1 |> title_refs() |> Enum.flat_map(fn ref -> List.wrap(titles[ref]) end)}
-    )
+    Enum.map(items, fn item ->
+      case item |> title_refs() |> Enum.flat_map(&List.wrap(titles[&1])) do
+        [] -> {item, guessed_title(item)}
+        found -> {item, found}
+      end
+    end)
   end
+
+  # Imports of subtitles alone didn't always record the title they went
+  # into. For those, the title the release's name points to, when exactly
+  # one in the library has that name (and year, if the name has one).
+  defp guessed_title(%Item{status: "done", result: %{"videos" => 0}} = item) do
+    path = item.inbox_path
+    guess = Parse.guess(if Parse.subtitle?(path), do: [path], else: [path, ""])
+
+    case guess.title && Catalog.named(item.library, guess.title, guess.year) do
+      [title] -> [title]
+      _ -> []
+    end
+  end
+
+  defp guessed_title(_item), do: []
 
   defp title_refs(%Item{result: %{"titles" => titles}}),
     do: for(%{"type" => type, "id" => id} <- titles, uniq: true, do: {type, id})

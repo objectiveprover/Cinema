@@ -407,7 +407,12 @@ defmodule Cinema.Import.Run do
 
         {:done,
          %{
-           "titles" => [],
+           "titles" =>
+             results
+             |> Enum.map(fn {:ok, _sub, file} -> file_title(file) end)
+             |> Enum.reject(&is_nil/1)
+             |> Enum.map(&title_ref/1)
+             |> Enum.uniq(),
            "videos" => 0,
            "subtitles" => length(results),
            "trashed" => length(parts.leftover)
@@ -614,10 +619,17 @@ defmodule Cinema.Import.Run do
        %{
          "titles" => Map.values(titles) |> Enum.map(&title_ref/1) |> Enum.uniq(),
          "videos" => length(placed),
+         "subtitles" => length(plan.subtitles),
          "extras" => extras,
          "trashed" => length(leftovers)
        }}
     end
+  end
+
+  # The movie or show a file in the library belongs to.
+  defp file_title(file) do
+    file = Repo.preload(file, [:movie, :show])
+    file.movie || file.show
   end
 
   defp title_ref(%Cinema.Catalog.Movie{id: id, tmdb_id: t}),
