@@ -386,11 +386,12 @@ defmodule CinemaWeb.MovieLive do
           <li :for={file <- @files.versions}>
             <span class="small muted">{file.version_label}</span>
             <span class="small">
-              <span class="video__path">{file.path}</span>
-              <span
-                :if={(!@extra and length(@files.versions) > 1 and @file) && @file.id == file.id}
-                class="tag"
-              >Playing</span><br />
+              <.version_link
+                file={file}
+                playing={!@extra and @file != nil and @file.id == file.id}
+                tag={length(@files.versions) > 1}
+                to={~p"/movies/#{@movie.id}?version=#{file.id}"}
+              /><br />
               <span class="muted">Imported as {file.original_name}</span>
             </span>
             <span class="small muted num">{size(file.size)}</span>
@@ -424,6 +425,21 @@ defmodule CinemaWeb.MovieLive do
       <strong>{@extra.title}</strong> <span class="tag">Playing</span>
     </span>
     <.link :if={!(@playing && @playing.id == @extra.id)} patch={@to}>{@extra.title}</.link>
+    """
+  end
+
+  # A version's path, which plays it; the one in the player isn't a link,
+  # and says so when there are others to tell it from.
+  attr :file, :map, required: true
+  attr :playing, :boolean, required: true
+  attr :tag, :boolean, required: true
+  attr :to, :string, required: true
+
+  defp version_link(assigns) do
+    ~H"""
+    <span :if={@playing} class="video__path">{@file.path}</span>
+    <span :if={@playing and @tag} class="tag">Playing</span>
+    <.link :if={!@playing} patch={@to} class="video__path">{@file.path}</.link>
     """
   end
 

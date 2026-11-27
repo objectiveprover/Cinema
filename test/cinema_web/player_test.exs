@@ -389,6 +389,26 @@ defmodule CinemaWeb.PlayerTest do
       assert String.starts_with?(src, "#{other.id}/")
     end
 
+    test "each file in the movie's files plays it, except the one in the player", %{
+      conn: conn,
+      alien: alien
+    } do
+      [best, other] = Catalog.movie_files(alien).versions
+      {:ok, view, _} = live(conn, ~p"/movies/#{alien.id}")
+
+      refute has_element?(view, ~s(a[href="/movies/#{alien.id}?version=#{best.id}"]))
+
+      view
+      |> element(~s(a[href="/movies/#{alien.id}?version=#{other.id}"]), other.path)
+      |> render_click()
+
+      assert_patch(view, ~p"/movies/#{alien.id}?version=#{other.id}")
+      assert_push_event(view, "player:load", %{src: "/stream/" <> src})
+      assert String.starts_with?(src, "#{other.id}/")
+      assert has_element?(view, ~s(a[href="/movies/#{alien.id}?version=#{best.id}"]), best.path)
+      refute has_element?(view, ~s(a[href="/movies/#{alien.id}?version=#{other.id}"]))
+    end
+
     test "removing the version that plays plays the best one left", %{conn: conn, alien: alien} do
       [best, other] = Catalog.movie_files(alien).versions
       {:ok, view, _} = live(conn, ~p"/movies/#{alien.id}?version=#{best.id}")
