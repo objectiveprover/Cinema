@@ -158,6 +158,7 @@ defmodule CinemaWeb.ShowLive do
             src: src,
             start: start,
             item: item,
+            poster: still(episode, socket.assigns.show),
             autoplay: autoplay or extra != nil
           }),
         else: socket

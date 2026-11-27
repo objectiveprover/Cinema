@@ -71,6 +71,22 @@ defmodule CinemaWeb.PlayerTest do
     assert_push_event(view, "player:load", %{autoplay: true, item: "episode:" <> _})
   end
 
+  test "an episode picked from the list shows its still on the player", %{
+    conn: conn,
+    dark: dark
+  } do
+    e1 = Catalog.episode(dark.id, 1, 1)
+    e4 = Catalog.episode(dark.id, 2, 1)
+    assert e1.still_path && e4.still_path && e1.still_path != e4.still_path
+
+    {:ok, view, _} = live(conn, ~p"/shows/#{dark.id}/s/1/e/1")
+    assert render(view) =~ ~s(poster="/images/original#{e1.still_path}")
+
+    view |> element(~s(a[href="/shows/#{dark.id}/s/2/e/1"])) |> render_click()
+    poster = "/images/original#{e4.still_path}"
+    assert_push_event(view, "player:load", %{poster: ^poster, item: "episode:" <> _})
+  end
+
   test "a file with two episodes counts for both, and next skips to another file", %{
     conn: conn,
     dark: dark

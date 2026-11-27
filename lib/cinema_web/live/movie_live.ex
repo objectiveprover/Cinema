@@ -108,6 +108,7 @@ defmodule CinemaWeb.MovieLive do
             src: src,
             start: start,
             item: item,
+            poster: image(socket.assigns.movie.backdrop_path, "w1280"),
             autoplay: extra != nil
           }),
         else: socket

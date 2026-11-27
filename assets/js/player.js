@@ -56,14 +56,22 @@ export const Player = {
     this.video.addEventListener("ended", this.onEnded)
     window.addEventListener("pagehide", this.onHide)
 
-    this.handleEvent("player:load", ({src, start, item, autoplay}) => {
+    this.handleEvent("player:load", ({src, start, item, poster, autoplay}) => {
       this.report(false)
+      this.setPoster(poster)
       this.load(src, start, item, autoplay)
       backToTop()
     })
 
     const {src, start, item, autoplay} = this.el.dataset
     this.load(src, parseFloat(start || "0"), item, autoplay === "true")
+  },
+
+  // The element is ignored by page updates, so a new title's cover (the
+  // episode's still, as in the list) is set here, before its stream loads.
+  setPoster(poster) {
+    if (poster) this.video.poster = poster
+    else this.video.removeAttribute("poster")
   },
 
   load(src, start, item, autoplay) {
