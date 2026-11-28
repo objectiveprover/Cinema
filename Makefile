@@ -25,7 +25,11 @@ B := $(shell [ -t 1 ] && tput bold 2>/dev/null)
 N := $(shell [ -t 1 ] && tput sgr0 2>/dev/null)
 
 build:
-	MIX_ENV=prod mix do deps.get --only prod + assets.setup + compile + assets.deploy + release --overwrite --quiet
+	@# deps.get runs alone: Hex keeps fetching its registry in the background,
+	@# and a task chained after it in the same `mix do` drops Hex from the code
+	@# path, so a slow fetch crashes with :mix_hex_registry "not available".
+	MIX_ENV=prod mix deps.get --only prod
+	MIX_ENV=prod mix do assets.setup + compile + assets.deploy + release --overwrite --quiet
 	MIX_ENV=prod mix phx.digest.clean --all
 	@sed -e 's|@RELEASE@|$(CURDIR)/$(RELEASE)|' -e 's|@BUILD@|$(BUILD_ID), development|' rel/launcher.sh.in > $(BIN)
 	@chmod 755 $(BIN)

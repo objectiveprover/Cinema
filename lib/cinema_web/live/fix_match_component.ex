@@ -53,8 +53,8 @@ defmodule CinemaWeb.FixMatchComponent do
     assigns = assign_new(assigns, :error, fn -> nil end)
 
     ~H"""
-    <section class={!@bare && "panel rule-3"} id={@id}>
-      <h2 :if={!@bare} class="head section__head">Fix match</h2>
+    <section class={!@bare && "panel"} id={@id}>
+      <h2 :if={!@bare} class="section__head">Fix match</h2>
       <p :if={!@bare} class="muted" style="margin-bottom: var(--space-2)">
         Choose the right title. Its information replaces this one's, and the files are renamed to match.
       </p>

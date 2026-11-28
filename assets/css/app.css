@@ -1,10 +1,17 @@
 /*
- * Cinema: black ink on white paper.
+ * Cinema: black ink on warm paper, drawn with one line.
  *
- * Structure comes from a 12-column grid and from rules whose weight follows
- * the hierarchy (8px for top-level divisions down to 2px for sub-groups).
- * Borders are 1px. Hierarchy otherwise comes from type alone: size, weight
- * and two greys. The interface is greyscale; only artwork has colour.
+ * The page is a box drawn in a 1px hairline, laid on one grid of 12
+ * columns with no gutters. Content sits in bands stacked one under
+ * another; bands divide into panes and cells along the columns, every
+ * division the same hairline. A vertical line always lies on a column's
+ * left edge (it's the border-left of the cell to its right), so lines in
+ * different bands meet. Text sits one padding in from its cell's edge.
+ *
+ * Headings make the hierarchy by element: h1 the page (very large), h2 a
+ * section (uppercase), h3 an item in it, h4 a group within an item
+ * (small, bold, uppercase). Labels over values are smaller still and
+ * never headings. The interface is monochrome; only artwork has colour.
  */
 
 @font-face {
@@ -24,36 +31,38 @@
 }
 
 :root {
-  --paper: #fff;
-  --ink: #111;
-  --grey: #6b6b6b; /* secondary text; 5.3:1 on white */
-  --grey-light: #c8c8c8; /* inactive, missing, placeholders */
-  --wash: #f2f2f2; /* empty artwork */
+  --paper: #f6f5f1;
+  --ink: #141414;
+  --grey: #65635e; /* secondary text; 5.6:1 on paper */
+  --grey-light: #bfbdb6; /* inactive, missing, placeholders */
+  --wash: #e8e6e0; /* empty artwork */
+  --hover: #ebe9e3; /* a row or cell under the pointer */
 
-  --rule-1: 8px;
-  --rule-2: 6px;
-  --rule-3: 4px;
-  --rule-4: 2px;
-  --border: 1px;
+  --hairline: 1px;
+  --line: var(--hairline) solid var(--ink);
 
   --font: "Inter", "Helvetica Neue", Helvetica, Arial, sans-serif;
 
-  /* Type scale: large jumps, so a size change always reads as a level. */
-  --t-label: 0.75rem; /* 12px, uppercase labels */
+  /* Type scale: each heading level a clear step from the next. */
+  --t-label: 0.75rem; /* 12px, uppercase labels over values */
   --t-small: 0.875rem; /* 14px */
   --t-body: 1rem; /* 16px */
-  --t-lead: 1.375rem; /* 22px */
-  --t-head: 2rem; /* 32px */
-  --t-title: 3.5rem; /* 56px */
-  --t-display: clamp(3.5rem, 8vw, 8.5rem);
+  --t-h4: 0.875rem; /* 14px, bold uppercase */
+  --t-h3: 1.25rem; /* 20px */
+  --t-h2: 1.625rem; /* 26px, uppercase */
+  --t-lead: 1.25rem; /* 20px */
+  --t-title: clamp(2.75rem, 5vw, 4.5rem); /* h1 of a list or settings page */
+  --t-display: clamp(3rem, 7vw, 6.5rem); /* h1 of a movie or show */
 
-  --margin: clamp(1.25rem, 4vw, 4rem);
-  --gutter: 1.5rem;
+  --margin: clamp(0.75rem, 3vw, 3rem); /* around the frame */
+  --pad: clamp(1rem, 2.4vw, 2.25rem); /* from a cell's edge to its text */
   --space-1: 0.5rem;
   --space-2: 1rem;
   --space-3: 1.5rem;
   --space-4: 3rem;
   --space-5: 5rem;
+
+  --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
 }
 
 *,
@@ -75,7 +84,7 @@ html {
 body {
   margin: 0;
   font-size: var(--t-body);
-  line-height: 1.45;
+  line-height: 1.5;
 }
 
 h1,
@@ -103,17 +112,6 @@ video {
   max-width: 100%;
 }
 
-a {
-  color: inherit;
-  text-decoration: none;
-}
-
-a:hover {
-  text-decoration: underline;
-  text-decoration-thickness: var(--rule-4);
-  text-underline-offset: 0.2em;
-}
-
 button,
 input,
 select,
@@ -123,90 +121,63 @@ textarea {
 }
 
 :focus-visible {
-  outline: var(--rule-4) solid var(--ink);
+  outline: 2px solid var(--ink);
   outline-offset: 2px;
 }
 
-/* ---- Grid ------------------------------------------------------------ */
-
-.page {
-  padding-inline: var(--margin);
-  padding-bottom: var(--space-5);
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
-.grid {
-  display: grid;
-  grid-template-columns: repeat(12, minmax(0, 1fr));
-  column-gap: var(--gutter);
-}
+/* ---- Headings ---------------------------------------------------------- */
 
-.span-6 {
-  grid-column: span 6;
-}
-
-.span-12 {
-  grid-column: 1 / -1;
-}
-
-.from-7 {
-  grid-column: 7 / -1;
-}
-
-@media (max-width: 900px) {
-  .span-6,
-  .from-7 {
-    grid-column: 1 / -1;
-  }
-}
-
-/* ---- Rules --------------------------------------------------------- */
-
-.rule-1 {
-  border-top: var(--rule-1) solid var(--ink);
-}
-
-.rule-2 {
-  border-top: var(--rule-2) solid var(--ink);
-}
-
-.rule-3 {
-  border-top: var(--rule-3) solid var(--ink);
-}
-
-.rule-4 {
-  border-top: var(--rule-4) solid var(--ink);
-}
-
-.rule-border {
-  border-top: var(--border) solid var(--ink);
-}
-
-/* ---- Type ---------------------------------------------------------- */
-
-.display {
-  font-size: var(--t-display);
-  font-weight: 700;
-  line-height: 0.9;
-  letter-spacing: -0.045em;
-}
-
+h1,
 .title {
   font-size: var(--t-title);
-  font-weight: 700;
-  line-height: 0.95;
+  font-weight: 500;
+  line-height: 1;
   letter-spacing: -0.035em;
 }
 
-.head {
-  font-size: var(--t-head);
-  font-weight: 700;
-  line-height: 1.05;
-  letter-spacing: -0.02em;
+.display {
+  font-size: var(--t-display);
+  line-height: 0.95;
+  letter-spacing: -0.04em;
 }
+
+h2 {
+  font-size: var(--t-h2);
+  font-weight: 500;
+  line-height: 1.15;
+  letter-spacing: 0.01em;
+  text-transform: uppercase;
+}
+
+h3 {
+  font-size: var(--t-h3);
+  font-weight: 500;
+  line-height: 1.25;
+  letter-spacing: -0.01em;
+}
+
+h4 {
+  font-size: var(--t-h4);
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+/* ---- Text ---------------------------------------------------------------- */
 
 .lead {
   font-size: var(--t-lead);
-  line-height: 1.3;
+  line-height: 1.4;
   letter-spacing: -0.01em;
 }
 
@@ -216,8 +187,9 @@ textarea {
 
 .label {
   font-size: var(--t-label);
-  font-weight: 600;
-  letter-spacing: 0.06em;
+  font-weight: 500;
+  letter-spacing: 0.05em;
+  line-height: 1.4;
   text-transform: uppercase;
 }
 
@@ -229,75 +201,275 @@ textarea {
   font-variant-numeric: tabular-nums;
 }
 
+/* ---- Links: under the pointer, a link turns to ink, its text to paper ---- */
+
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+:where(a, .link-button) {
+  transition:
+    background-color 0.15s,
+    color 0.15s,
+    box-shadow 0.15s;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
+:where(a, .link-button):hover {
+  background-color: var(--ink);
+  color: var(--paper);
+  box-shadow: 0 0 0 3px var(--ink);
+}
+
+/* A large title that links fades to grey instead of filling a block. */
+:where(h1) a:hover {
+  background: none;
+  box-shadow: none;
+  color: var(--grey);
+}
+
+/* A link onward: an uppercase label, underlined, with an arrow that
+   steps toward where it goes. */
+.more {
+  font-size: var(--t-label);
+  font-weight: 500;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  text-decoration: underline;
+  text-decoration-thickness: var(--hairline);
+  text-underline-offset: 0.4em;
+  white-space: nowrap;
+}
+
+.more:hover {
+  text-decoration-color: transparent;
+}
+
+.more::after,
+.go::after {
+  content: "\2197" / "";
+  display: inline-block; /* keeps it out of the link's underline */
+  margin-left: 0.6em;
+  font-size: 1.15em;
+  line-height: 1;
+  transition: transform 0.25s var(--ease);
+}
+
+.more:hover::after,
+.go:hover::after {
+  transform: translate(0.15em, -0.15em);
+}
+
+/* ---- The 12-column grid ---------------------------------------------------- */
+
+.page {
+  padding: var(--margin);
+}
+
+.frame {
+  max-width: 120rem;
+  margin-inline: auto;
+  border: var(--line);
+}
+
+.nav,
+.split,
+.masthead,
+.credits,
+.filters,
+.episode,
+.video,
+:where(.section, .panel) > .list > li,
+.rows > .row--library,
+:where(.section) > :is(.tabs, .form-grid, .specs, .cast) {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+}
+
+/* Every band starts with a line, so bands never draw two between them. */
+.nav ~ main > :where(.section, .season, .panel, .masthead, .about, .credits, .screen, .now, .split, .filters, .empty) {
+  border-top: var(--line);
+}
+
+/* Padded blocks; anything inside that keeps to the grid steps out over
+   the padding to the block's edges, so its columns are the page's. */
+.pane,
+.section,
+.season,
+.panel {
+  padding: var(--pad);
+}
+
+.continue,
+.release,
+.attention-section,
+.attention-season__head,
+.video,
+.episode,
+:where(.section, .panel) > :is(.rows, .list) > li,
+:where(.section) > :is(.tabs, .form-grid, .specs, .cast) {
+  margin-inline: calc(-1 * var(--pad));
+}
+
+/* Text in a row's cells sits one padding in, like text in a pane. */
+.release,
+.attention-section,
+.attention-season__head,
+:where(.section, .panel) > .rows > li:not(.row--library) {
+  padding-inline: var(--pad);
+}
+
+.video > *,
+:where(.section, .panel) > .list > li > *,
+.rows > .row--library > *,
+:where(.section) > :is(.form-grid, .specs, .cast) > * {
+  padding-inline: var(--pad);
+}
+
+/* Panes: halves of a band, a line between them. */
+.split > .pane {
+  grid-column: span 6;
+}
+
+.split > * + * {
+  border-left: var(--line);
+}
+
+.about > .about__text {
+  grid-column: span 8;
+}
+
+.about > .about__specs {
+  grid-column: span 4;
+}
+
+.pane {
+  display: flex;
+  flex-direction: column;
+}
+
+@media (max-width: 900px) {
+  .split > .pane,
+  .about > :is(.about__text, .about__specs) {
+    grid-column: 1 / -1;
+  }
+
+  .split > * + * {
+    border-left: 0;
+    border-top: var(--line);
+  }
+}
+
 /* ---- Navigation ---------------------------------------------------- */
 
 .nav {
-  display: flex;
-  align-items: baseline;
-  gap: var(--space-3);
-  padding-block: var(--space-3) var(--space-2);
+  align-items: center;
+  padding-block: var(--space-3);
 }
 
 .nav__mark {
-  font-size: var(--t-lead);
-  font-weight: 800;
-  letter-spacing: -0.03em;
+  grid-column: span 2;
+  justify-self: start;
+  margin-left: var(--pad);
+  font-size: var(--t-small);
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
 }
 
 .nav__libraries {
+  grid-column: span 8;
   display: flex;
   flex-wrap: wrap;
-}
-
-.nav__libraries li:not(:last-child)::after {
-  content: ",\00a0";
+  gap: var(--space-1) var(--space-4);
+  padding-left: var(--pad);
+  font-size: var(--t-label);
+  font-weight: 500;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
 }
 
 .nav__end {
-  margin-left: auto;
+  grid-column: 11 / span 2;
+  justify-self: end;
+  margin-right: var(--pad);
 }
 
-.nav a[aria-current="page"] {
+.nav a:not(.button)[aria-current="page"],
+.tabs a[aria-current="page"] {
   text-decoration: underline;
-  text-decoration-thickness: var(--rule-4);
-  text-underline-offset: 0.25em;
+  text-decoration-thickness: var(--hairline);
+  text-underline-offset: 0.5em;
+}
+
+.nav .button[aria-current="page"] {
+  background: var(--ink);
+  color: var(--paper);
+}
+
+@media (max-width: 900px) {
+  .nav {
+    row-gap: var(--space-2);
+  }
+
+  .nav__mark {
+    grid-row: 1;
+    grid-column: 1 / span 6;
+  }
+
+  .nav__end {
+    grid-row: 1;
+    grid-column: 7 / span 6;
+  }
+
+  .nav__libraries {
+    grid-row: 2;
+    grid-column: 1 / -1;
+  }
 }
 
 /* ---- Sections ------------------------------------------------------ */
 
-.section {
-  padding-top: var(--space-2);
-  margin-top: var(--space-4);
-}
-
 .section__head {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   gap: var(--space-2);
+  min-height: 2.6rem; /* as tall with an action beside it as without */
   margin-bottom: var(--space-3);
 }
 
-.empty {
-  padding-block: var(--space-4);
+/* An action beside a section's heading, or under a popup, reads as a label. */
+.section__head .link-button,
+.modal__actions .link-button {
+  font-size: var(--t-label);
+  font-weight: 500;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  text-underline-offset: 0.4em;
 }
 
-.empty__title {
+.empty .display {
   margin-bottom: var(--space-2);
+}
+
+.empty .lead {
+  margin-bottom: var(--space-1);
 }
 
 /* ---- Flash --------------------------------------------------------- */
 
 .flash {
   position: fixed;
-  right: var(--margin);
-  bottom: var(--margin);
+  right: calc(var(--margin) + var(--pad));
+  bottom: calc(var(--margin) + var(--pad));
   z-index: 10;
   max-width: 28rem;
-  padding: var(--space-2);
+  padding: var(--space-2) var(--space-3);
   background: var(--paper);
-  border: var(--border) solid var(--ink);
-  border-top-width: var(--rule-3);
+  border: var(--line);
   cursor: pointer;
 }
 
@@ -306,79 +478,100 @@ textarea {
   color: var(--paper);
 }
 
-.flash__title {
-  font-weight: 700;
-}
-
-/* ---- Pages ---------------------------------------------------------- */
+/* ---- Config head --------------------------------------------------- */
 
 .page-title {
-  padding-top: var(--space-4);
+  margin-bottom: var(--space-4);
 }
 
-/* ---- Specs: a label over each value, in groups ---------------------- */
+/* Tabs: one every two columns, on the grid. */
+.tabs {
+  row-gap: var(--space-1);
+  font-size: var(--t-label);
+  font-weight: 500;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.tabs > * {
+  grid-column: span 2;
+  justify-self: start;
+  margin-left: var(--pad);
+}
+
+@media (max-width: 900px) {
+  .tabs > * {
+    grid-column: span 4;
+  }
+}
+
+.count {
+  margin-left: 0.3em;
+  color: var(--grey);
+  font-variant-numeric: tabular-nums;
+}
+
+:where(a):hover .count {
+  color: inherit;
+}
+
+/* ---- Specs (Status): groups of labelled values ---------------------- */
 
 .specs {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(18rem, 1fr));
-  gap: var(--space-4) var(--gutter);
+  row-gap: var(--space-4);
 }
 
 .specs__group {
-  padding-top: var(--space-1);
+  grid-column: span 6;
 }
 
-.specs__group > .label {
+.specs__group > h2 {
   margin-bottom: var(--space-2);
 }
 
 .spec {
   padding-block: var(--space-1);
-  border-bottom: var(--border) solid var(--ink);
+  border-top: var(--line);
 }
 
 .spec dd {
   overflow-wrap: anywhere;
 }
 
-/* ---- Tabs (a second level of navigation) --------------------------- */
-
-.tabs {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-3);
-  margin-top: var(--space-3);
-}
-
-.tabs a[aria-current="page"] {
-  text-decoration: underline;
-  text-decoration-thickness: var(--rule-4);
-  text-underline-offset: 0.25em;
-}
-
-.count {
-  color: var(--grey);
-  font-variant-numeric: tabular-nums;
+@media (max-width: 900px) {
+  .specs__group {
+    grid-column: 1 / -1;
+  }
 }
 
 /* ---- Controls ------------------------------------------------------ */
 
 .button {
-  display: inline-block;
-  padding: 0.35rem 0.8rem;
-  border: var(--border) solid var(--ink);
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-height: 2.6rem; /* as tall as an input beside it */
+  padding: 0.65rem 1rem;
+  border: var(--line);
   border-radius: 0;
-  background: var(--paper);
-  font-size: var(--t-small);
-  line-height: 1.3;
+  background: transparent;
+  font-size: var(--t-label);
+  font-weight: 500;
+  letter-spacing: 0.05em;
+  line-height: 1.2;
+  text-transform: uppercase;
   cursor: pointer;
   white-space: nowrap;
+  transition:
+    background-color 0.15s,
+    color 0.15s;
 }
 
 .button:hover {
   background: var(--ink);
   color: var(--paper);
-  text-decoration: none;
+  box-shadow: none;
 }
 
 .button--primary {
@@ -387,14 +580,14 @@ textarea {
 }
 
 .button--primary:hover {
-  background: var(--paper);
+  background: transparent;
   color: var(--ink);
 }
 
 .button:disabled {
   border-color: var(--grey-light);
   color: var(--grey-light);
-  background: var(--paper);
+  background: transparent;
   cursor: default;
 }
 
@@ -404,33 +597,34 @@ textarea {
   background: none;
   font-size: inherit;
   text-decoration: underline;
-  text-underline-offset: 0.2em;
+  text-decoration-thickness: var(--hairline);
+  text-underline-offset: 0.25em;
   cursor: pointer;
+}
+
+.link-button:hover {
+  text-decoration-color: transparent;
 }
 
 .input,
 .select {
   width: 100%;
-  padding: 0.35rem 0.5rem;
-  border: var(--border) solid var(--ink);
+  height: 2.6rem;
+  padding: 0.4rem 0.75rem;
+  border: var(--line);
   border-radius: 0;
-  background: var(--paper);
+  background: transparent;
   font-size: var(--t-body);
-}
-
-.input,
-.select {
-  height: 2.4rem;
 }
 
 /* A dropdown sized to its options, as tall as a button beside it. */
 .select--inline {
   width: auto;
   max-width: 100%;
-  height: auto;
-  padding: 0.35rem 0.8rem;
+  height: 2.6rem;
+  padding: 0 0.75rem;
   font-size: var(--t-small);
-  line-height: 1.3;
+  line-height: 1.2;
 }
 
 .input--short {
@@ -439,7 +633,7 @@ textarea {
 
 .field {
   display: grid;
-  gap: 0.25rem;
+  gap: 0.35rem;
 }
 
 .field__hint {
@@ -459,25 +653,84 @@ textarea {
   gap: var(--space-2);
 }
 
+/* Settings: three fields to a row, each four columns. */
 .form-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(16rem, 1fr));
-  gap: var(--space-3) var(--gutter);
+  gap: var(--space-3) var(--pad);
 }
 
-/* ---- Rows: lists separated by 1px borders --------------------------- */
+:where(.section) > .form-grid {
+  gap: var(--space-3) 0;
+}
 
-.rows > li,
-.row {
+:where(.section) > .form-grid > * {
+  grid-column: span 4;
+}
+
+@media (max-width: 900px) {
+  :where(.section) > .form-grid > * {
+    grid-column: 1 / -1;
+  }
+}
+
+.tag {
+  display: inline-block;
+  padding: 0 0.45rem;
+  border: var(--line);
+  font-size: var(--t-label);
+  font-weight: 500;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  line-height: 1.6;
+}
+
+.tag--muted {
+  border-color: var(--grey-light);
+  color: var(--grey);
+}
+
+.stack > * + * {
+  margin-top: var(--space-2);
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  margin-top: var(--space-3);
+}
+
+/* ---- Rows: lists, a line over each row ------------------------------- */
+
+.rows > li {
   display: grid;
-  gap: var(--space-1) var(--gutter);
+  gap: var(--space-1);
   padding-block: var(--space-2);
-  border-bottom: var(--border) solid var(--ink);
+  border-top: var(--line);
 }
 
-.row--library {
-  grid-template-columns: 3fr 2fr 1fr 4fr auto;
+/* A list that ends its band ends on the band's line, not above it. */
+:where(.section, .panel) > :is(.rows, .list):last-child {
+  margin-bottom: calc(-1 * var(--pad));
+}
+
+/* Libraries: name, kind, size, folders, actions. */
+.rows > .row--library {
   align-items: baseline;
+  row-gap: var(--space-1);
+}
+
+.row--library > :nth-child(-n + 3) {
+  grid-column: span 2;
+}
+
+.row--library > :nth-child(4) {
+  grid-column: span 4;
+}
+
+.row--library > :nth-child(5) {
+  grid-column: span 2;
 }
 
 .row__actions {
@@ -488,8 +741,8 @@ textarea {
 }
 
 @media (max-width: 900px) {
-  .row--library {
-    grid-template-columns: 1fr;
+  .rows > .row--library > * {
+    grid-column: 1 / -1;
   }
 
   .row__actions {
@@ -497,11 +750,55 @@ textarea {
   }
 }
 
+/* Extras, files and subtitles: kind, name, size, action, on 2, 6, 2 and
+   2 columns; in a popup, the same proportions without the page's grid. */
+.list > li {
+  display: grid;
+  grid-template-columns: 2fr 6fr 2fr 2fr;
+  gap: var(--space-2);
+  padding-block: var(--space-2);
+  border-top: var(--line);
+  align-items: baseline;
+}
+
+:where(.section, .panel) > .list > li {
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: 0;
+}
+
+:where(.section, .panel) > .list > li > :is(:nth-child(1), :nth-child(3), :nth-child(4)) {
+  grid-column: span 2;
+}
+
+:where(.section, .panel) > .list > li > :nth-child(2) {
+  grid-column: span 6;
+}
+
+.list .end {
+  text-align: right;
+}
+
+@media (max-width: 900px) {
+  :where(.section, .panel) > .list > li > :nth-child(n) {
+    grid-column: span 6;
+  }
+
+  .list .end {
+    text-align: left;
+  }
+}
+
 /* ---- Import items --------------------------------------------------- */
 
-.release {
-  padding-top: var(--space-2);
-  margin-top: var(--space-4);
+.release,
+.attention-section {
+  padding-block: var(--space-3) 0;
+  border-top: var(--line);
+}
+
+.release:last-child,
+.attention-section:last-child {
+  margin-bottom: calc(-1 * var(--pad));
 }
 
 .release__head {
@@ -514,22 +811,28 @@ textarea {
 }
 
 .release__name {
-  font-size: var(--t-lead);
-  font-weight: 600;
   overflow-wrap: anywhere;
 }
 
+/* A file of a release: what it is in one half, what to do in the other. */
 .video {
-  display: grid;
-  grid-template-columns: 5fr 7fr;
-  gap: var(--space-2) var(--gutter);
+  row-gap: var(--space-2);
   padding-block: var(--space-2);
-  border-top: var(--border) solid var(--ink);
+  border-top: var(--line);
+}
+
+.video > * {
+  grid-column: span 6;
+}
+
+.release > .form-row,
+.release > .stack {
+  margin-bottom: var(--space-2);
 }
 
 @media (max-width: 900px) {
-  .video {
-    grid-template-columns: 1fr;
+  .video > * {
+    grid-column: 1 / -1;
   }
 }
 
@@ -543,7 +846,6 @@ textarea {
 
 .candidates {
   display: grid;
-  gap: var(--space-1);
 }
 
 .candidate {
@@ -551,8 +853,11 @@ textarea {
   grid-template-columns: 3rem 1fr auto;
   gap: var(--space-2);
   align-items: center;
+  padding-block: var(--space-1);
+  border-top: var(--line);
 }
 
+.candidate .art,
 .candidate img,
 .candidate .poster-blank {
   width: 3rem;
@@ -561,24 +866,32 @@ textarea {
   background: var(--wash);
 }
 
-.tag {
-  display: inline-block;
-  padding: 0 0.4rem;
-  border: var(--border) solid var(--ink);
-  font-size: var(--t-label);
-  font-weight: 600;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  line-height: 1.6;
+/* ---- Needs attention: TV releases by series, then season ------------- */
+
+.attention-show__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin-bottom: var(--space-2);
 }
 
-.tag--muted {
-  border-color: var(--grey);
-  color: var(--grey);
+.attention-season__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding-block: var(--space-2);
+  border-top: var(--line);
 }
 
-.stack > * + * {
-  margin-top: var(--space-2);
+.field--inline {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: var(--space-1);
 }
 
 /* ---- Modal: edits that need a long list or several fields ---------- */
@@ -587,8 +900,7 @@ textarea {
   width: min(56rem, calc(100vw - 2 * var(--margin)));
   max-height: 85vh;
   padding: 0;
-  border: var(--border) solid var(--ink);
-  border-top: var(--rule-1) solid var(--ink);
+  border: var(--line);
   border-radius: 0;
   background: var(--paper);
   color: var(--ink);
@@ -596,7 +908,7 @@ textarea {
 }
 
 .modal::backdrop {
-  background: rgb(255 255 255 / 0.88);
+  background: rgb(246 245 241 / 0.88);
 }
 
 body:has(.modal[open]) {
@@ -604,14 +916,14 @@ body:has(.modal[open]) {
 }
 
 .modal__panel {
-  padding: var(--space-3) var(--space-4) 0;
+  padding: var(--pad) var(--pad) 0;
 }
 
+/* A popup's own title: the top of its own hierarchy, in sentence case. */
 .modal__title {
-  font-size: var(--t-head);
-  font-weight: 700;
-  line-height: 1.05;
-  letter-spacing: -0.02em;
+  font-size: var(--t-h2);
+  text-transform: none;
+  letter-spacing: -0.015em;
 }
 
 .modal__subtitle {
@@ -628,21 +940,12 @@ body:has(.modal[open]) {
   position: sticky;
   bottom: 0;
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: var(--space-2);
-  margin-top: var(--space-3);
-  padding-block: var(--space-2) var(--space-3);
-  border-top: var(--border) solid var(--ink);
+  margin: var(--space-3) calc(-1 * var(--pad)) 0;
+  padding: var(--space-2) var(--pad);
+  border-top: var(--line);
   background: var(--paper);
-}
-
-.choice-group + .choice-group {
-  margin-top: var(--space-3);
-}
-
-.choice-group > .label {
-  display: block;
-  margin-bottom: var(--space-1);
 }
 
 .choice {
@@ -651,7 +954,7 @@ body:has(.modal[open]) {
   gap: var(--space-2);
   align-items: baseline;
   padding-block: var(--space-1);
-  border-bottom: var(--border) solid var(--grey-light);
+  border-bottom: var(--hairline) solid var(--grey-light);
   cursor: pointer;
 }
 
@@ -663,23 +966,19 @@ body:has(.modal[open]) {
   overflow-wrap: anywhere;
 }
 
-.choice--present .choice__name::after {
-  content: " · in the library";
-  color: var(--grey);
-  font-size: var(--t-small);
-}
-
 /* A popup's options: label left, controls right, a line between them. */
 .modal-row {
   display: grid;
   grid-template-columns: 9rem minmax(0, 1fr);
-  gap: var(--space-1) var(--gutter);
+  gap: var(--space-1) var(--space-3);
   padding-block: var(--space-2);
-  border-top: var(--border) solid var(--ink);
+  border-top: var(--line);
+  margin-inline: calc(-1 * var(--pad));
+  padding-inline: var(--pad);
 }
 
 .modal-row > .label {
-  padding-top: 0.2rem;
+  padding-top: 0.6rem;
 }
 
 .modal-row__body > * + * {
@@ -689,6 +988,10 @@ body:has(.modal[open]) {
 @media (max-width: 900px) {
   .modal-row {
     grid-template-columns: 1fr;
+  }
+
+  .modal-row > .label {
+    padding-top: 0;
   }
 }
 
@@ -703,14 +1006,15 @@ body:has(.modal[open]) {
   gap: var(--space-2);
   align-items: baseline;
   width: 100%;
-  padding-block: var(--space-1);
+  padding: var(--space-1);
   border: 0;
-  border-bottom: var(--border) solid var(--grey-light);
+  border-bottom: var(--hairline) solid var(--grey-light);
   background: none;
   color: inherit;
   font: inherit;
   text-align: left;
   cursor: pointer;
+  transition: background-color 0.15s;
 }
 
 .pick--poster {
@@ -726,59 +1030,20 @@ body:has(.modal[open]) {
   background: var(--wash);
 }
 
-.pick:hover .pick__name {
-  text-decoration: underline;
-  text-decoration-thickness: var(--rule-4);
-  text-underline-offset: 0.2em;
+.pick:hover {
+  background: var(--hover);
 }
 
 .pick:disabled {
   color: var(--grey);
+  background: none;
   cursor: default;
-}
-
-.pick:disabled .pick__name {
-  text-decoration: none;
-}
-
-/* ---- Needs attention: TV releases by series, then season ------------- */
-
-/* A series listed once, its seasons under it. */
-.attention-section {
-  padding-top: var(--space-2);
-  margin-top: var(--space-4);
-}
-
-.attention-show__head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: end;
-  justify-content: space-between;
-  gap: var(--space-2);
-}
-
-.attention-season {
-  margin-top: var(--space-2);
-}
-
-.attention-season__head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: var(--space-2);
-  padding-block: var(--space-1);
-}
-
-.attention-season__title {
-  font-size: var(--t-body);
-  font-weight: 600;
 }
 
 /* A season's episode in its Edit popup, with where it moves to. */
 .episode-move {
   padding-block: var(--space-1);
-  border-bottom: var(--border) solid var(--grey-light);
+  border-bottom: var(--hairline) solid var(--grey-light);
 }
 
 .episode-move__line {
@@ -792,55 +1057,21 @@ body:has(.modal[open]) {
   display: block;
 }
 
-.field--inline {
-  display: flex;
-  flex-direction: row;
-  align-items: baseline;
-  gap: var(--space-1);
-}
-
-/* ---- Tiles: a poster (or still) with its title under it -------------- */
-
-.tiles {
-  display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
-  gap: var(--space-4) var(--gutter);
-}
-
-.tiles--4 {
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: var(--space-3) var(--gutter);
-}
-
-.tiles--browse {
-  grid-template-columns: repeat(auto-fill, minmax(10rem, 1fr));
-}
-
-@media (max-width: 900px) {
-  .tiles {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-}
-
-.tile {
-  display: block;
-  min-width: 0;
-}
-
-.tile:hover {
-  text-decoration: none;
-}
-
-.tile:hover .tile__title {
-  text-decoration: underline;
-  text-decoration-thickness: var(--rule-4);
-  text-underline-offset: 0.2em;
-}
+/* ---- Artwork ------------------------------------------------------------ */
 
 .art {
   position: relative;
   background: var(--wash);
   overflow: hidden;
+}
+
+/* Framed in the same hairline as everything else. */
+.art::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border: var(--line);
+  pointer-events: none;
 }
 
 .art img {
@@ -857,24 +1088,9 @@ body:has(.modal[open]) {
   aspect-ratio: 16 / 9;
 }
 
-.tile .art {
-  margin-bottom: var(--space-1);
-}
-
-.tile__title {
-  font-weight: 600;
-  line-height: 1.25;
-}
-
-.tile__meta {
-  font-size: var(--t-small);
-  color: var(--grey);
-  font-variant-numeric: tabular-nums;
-}
-
 /* A 2px bar: how much has been watched. */
 .progress {
-  height: var(--rule-4);
+  height: 2px;
   background: var(--grey-light);
 }
 
@@ -886,56 +1102,166 @@ body:has(.modal[open]) {
 
 .art .progress {
   position: absolute;
+  z-index: 1;
   inset: auto 0 0 0;
-  background: rgb(255 255 255 / 0.6);
+  height: 4px;
+  background: rgb(246 245 241 / 0.7);
+}
+
+/* The short rule under a card's title; under the pointer it runs out to
+   the cell's far edge. */
+.tile__title::after,
+.continue__show::after {
+  content: "";
+  display: block;
+  width: 1.5rem;
+  margin-block: 0.75rem 0.5rem;
+  border-top: var(--line);
+  transition: width 0.35s var(--ease);
+}
+
+:is(.tile, .continue):hover :is(.tile__title, .continue__show)::after {
+  width: 100%;
+}
+
+:is(.tile, .continue, .episode):is(a):hover {
+  background: none;
+  box-shadow: none;
+  color: inherit;
+}
+
+/* ---- Tiles: cells across the grid, each a poster with its title -------- */
+
+/*
+ * Six to a row (two columns each) across a band; three in a half-band
+ * pane; two on a narrow screen. Each tile draws the line over it and the
+ * one on its left unless it starts a row; the last one also closes its
+ * right side, on the next column's edge.
+ */
+.tiles {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  margin: 0 calc(-1 * var(--pad)) calc(-1 * var(--pad));
+}
+
+.tiles:first-child {
+  margin-top: calc(-1 * var(--pad) - var(--hairline));
+}
+
+.tiles--3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.pane > .tiles {
+  flex: 1; /* its cells reach the bottom of the pane */
+}
+
+.tile {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: var(--space-3) var(--pad);
+  border-top: var(--line);
+  border-left: var(--line);
+}
+
+.tiles > .tile:nth-child(6n + 1),
+.tiles--3 > .tile:nth-child(3n + 1) {
+  border-left: 0;
+}
+
+.tile:last-child::after {
+  content: "";
+  position: absolute;
+  top: calc(-1 * var(--hairline));
+  bottom: 0;
+  right: calc(-1 * var(--hairline));
+  border-left: var(--line);
+}
+
+@media (max-width: 900px) {
+  .tiles,
+  .tiles--3 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .tiles > .tile:nth-child(n) {
+    border-left: var(--line);
+  }
+
+  .tiles > .tile:nth-child(2n + 1) {
+    border-left: 0;
+  }
+}
+
+.tile .art {
+  margin-bottom: var(--space-2);
+}
+
+.tile__title {
+  font-size: var(--t-small);
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  line-height: 1.3;
+  text-transform: uppercase;
+}
+
+.tile__meta {
+  font-size: var(--t-small);
+  color: var(--grey);
+  font-variant-numeric: tabular-nums;
 }
 
 /* ---- Home -------------------------------------------------------------- */
 
-.band {
-  row-gap: var(--space-4);
-  padding-top: var(--space-4);
-}
-
+/* A show to continue: its still on two columns, the rest on four. */
 .continue {
   display: grid;
-  grid-template-columns: 2fr 3fr;
-  gap: var(--space-1) var(--gutter);
-  padding-block: var(--space-2);
-  border-bottom: var(--border) solid var(--ink);
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  padding-block: var(--space-3);
+  border-top: var(--line);
 }
 
-.continue:first-of-type {
-  padding-top: 0;
+.continue > * {
+  grid-column: span 4;
+  padding-inline: var(--pad);
 }
 
-.continue:hover {
-  text-decoration: none;
+.continue > .art {
+  grid-column: span 2;
+  margin-left: var(--pad);
+  padding: 0;
+}
+
+.continue:last-child {
+  margin-bottom: calc(-1 * var(--pad));
+}
+
+@media (max-width: 900px) {
+  .continue > *,
+  .continue > .art {
+    grid-column: span 3;
+  }
 }
 
 .continue__show {
-  font-weight: 600;
-}
-
-.continue:hover .continue__show {
-  text-decoration: underline;
-  text-decoration-thickness: var(--rule-4);
-  text-underline-offset: 0.2em;
+  font-size: var(--t-small);
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
 }
 
 .continue__episode {
-  margin-bottom: var(--space-1);
+  margin-bottom: var(--space-2);
 }
 
 /* ---- Title pages ---------------------------------------------------------- */
 
-/* The player sits on a black band across the whole window. */
-/* It also covers the nav's rule, so the black runs edge to edge. */
+/* The player is a black band across the frame. */
 .screen {
-  margin-top: calc(-1 * var(--rule-1));
-  margin-inline: calc(-1 * var(--margin));
   background: #000;
-  color: var(--paper);
+  color: #fff;
 }
 
 .screen__frame {
@@ -961,104 +1287,126 @@ body:has(.modal[open]) {
 .screen__frame--unsupported::after {
   content: "Plays in Safari";
   position: absolute;
-  left: var(--space-3);
-  bottom: var(--space-3);
+  left: var(--pad);
+  bottom: var(--pad);
   font-size: var(--t-small);
-  color: var(--paper);
+  color: #fff;
   pointer-events: none;
 }
 
 /* Up next, over the end of an episode. */
 .next {
   position: absolute;
-  right: var(--space-3);
+  right: var(--pad);
   bottom: var(--space-5);
   max-width: 22rem;
-  padding: var(--space-2);
+  padding: var(--space-3);
   background: var(--paper);
   color: var(--ink);
-  border-top: var(--rule-3) solid var(--ink);
+  border: var(--line);
 }
 
 .next__count {
-  font-size: var(--t-head);
-  font-weight: 700;
+  margin-top: var(--space-2);
+  font-size: var(--t-title);
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
   line-height: 1;
 }
 
 .screen__note {
   position: absolute;
-  left: var(--space-3);
-  bottom: var(--space-3);
+  left: var(--pad);
+  bottom: var(--pad);
   font-size: var(--t-small);
-  color: var(--paper);
+  color: #fff;
 }
 
+/* Credits: a cell every two columns, four for the cast. */
 .credits {
-  display: grid;
-  grid-template-columns: repeat(12, minmax(0, 1fr));
-  gap: var(--space-2) var(--gutter);
-  padding-top: var(--space-3);
   font-size: var(--t-small);
-  line-height: 1.35;
+  line-height: 1.45;
 }
 
 .credits__group {
   grid-column: span 2;
+  padding: var(--space-3) var(--pad);
+}
+
+.credits__group + .credits__group {
+  border-left: var(--line);
 }
 
 .credits__group--wide {
   grid-column: span 4;
   columns: 2;
-  column-gap: var(--gutter);
+  column-gap: var(--pad);
 }
 
 .credits dt {
-  font-weight: 700;
+  font-size: var(--t-label);
+  font-weight: 500;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
   column-span: all;
+}
+
+.credits dt::after {
+  content: "";
+  display: block;
+  width: 1.5rem;
+  margin-block: 0.75rem;
+  border-top: var(--line);
 }
 
 @media (max-width: 900px) {
   .credits__group,
   .credits__group--wide {
-    grid-column: span 6;
+    grid-column: 1 / -1;
+  }
+
+  .credits__group + .credits__group {
+    border-left: 0;
+    border-top: var(--line);
   }
 }
 
-.masthead {
+/* A title on ten columns, its year (or count) on the last two. */
+.masthead > :first-child {
+  grid-column: span 10;
+  padding: var(--pad);
+}
+
+.masthead__end {
+  grid-column: span 2;
   display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
   align-items: flex-end;
-  justify-content: space-between;
-  gap: var(--gutter);
-  padding-block: var(--space-4) var(--space-3);
+  gap: var(--space-1);
+  padding: var(--pad);
+  border-left: var(--line);
 }
 
 .masthead__year {
   font-size: var(--t-title);
-  font-weight: 700;
+  font-weight: 500;
   letter-spacing: -0.03em;
-  line-height: 0.95;
+  line-height: 1;
   font-variant-numeric: tabular-nums;
 }
 
-.about {
-  row-gap: var(--space-3);
-  padding-top: var(--space-3);
-}
-
-.about__text {
-  grid-column: 1 / span 7;
-}
-
-.about__specs {
-  grid-column: 9 / -1;
-}
-
 @media (max-width: 900px) {
-  .about__text,
-  .about__specs {
-    grid-column: 1 / -1;
+  .masthead > :first-child {
+    grid-column: span 8;
+  }
+
+  /* No line before the year: on a narrow screen bands divide at the
+     middle, and a title needs more than half the width. */
+  .masthead__end {
+    grid-column: span 4;
+    padding-left: 0;
+    border-left: 0;
   }
 }
 
@@ -1067,97 +1415,142 @@ body:has(.modal[open]) {
   margin-bottom: var(--space-2);
 }
 
-.actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-1);
+.about__text .progress {
   margin-top: var(--space-3);
 }
 
-/* Label over value, in a grid of cells. */
+/* Label over value, a cell every two columns, lines meeting the pane's. */
 .cells {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  column-gap: var(--gutter);
+  align-content: start;
+  padding: 0;
+  margin-bottom: calc(-1 * var(--hairline));
 }
 
 .cell {
-  padding-block: var(--space-1);
-  border-top: var(--border) solid var(--ink);
+  padding: var(--space-2) var(--pad);
+  border-bottom: var(--line);
+}
+
+.cell:nth-child(even) {
+  border-left: var(--line);
+}
+
+@media (max-width: 900px) {
+  .cells {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 .cell dt {
   font-size: var(--t-label);
-  font-weight: 600;
-  letter-spacing: 0.06em;
+  font-weight: 500;
+  letter-spacing: 0.05em;
   text-transform: uppercase;
   color: var(--grey);
 }
 
 .cell dd {
+  margin-top: 0.15rem;
   font-variant-numeric: tabular-nums;
 }
 
+/* The cast: a name every two columns. */
 .cast {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(13rem, 1fr));
-  gap: var(--space-2) var(--gutter);
+  row-gap: var(--space-3);
 }
 
-.cast__name {
-  font-weight: 600;
-}
-
-.list > li {
-  display: grid;
-  grid-template-columns: 2fr 6fr 2fr 2fr;
-  gap: var(--gutter);
-  padding-block: var(--space-1);
-  border-bottom: var(--border) solid var(--ink);
-  align-items: baseline;
+.cast > * {
+  grid-column: span 2;
 }
 
 @media (max-width: 900px) {
-  .list > li {
-    grid-template-columns: 1fr 1fr;
+  .cast > * {
+    grid-column: span 6;
   }
 }
 
-.list .end {
-  text-align: right;
+.cast__name {
+  font-weight: 500;
+}
+
+/* What's playing: its kind or code over its name. */
+.now__code {
+  margin-bottom: var(--space-1);
+}
+
+.now h2 {
+  margin-bottom: var(--space-1);
+}
+
+.now .progress {
+  margin-top: var(--space-2);
 }
 
 /* ---- Episodes ------------------------------------------------------------- */
 
-.season {
-  margin-top: var(--space-4);
-  padding-top: var(--space-2);
+.season > .episode:last-child {
+  margin-bottom: calc(-1 * var(--pad));
 }
 
+/* An episode: still, code, title and overview, on 2, 2, 4 and 4 columns. */
 .episode {
-  display: grid;
-  grid-template-columns: 2fr 1fr 4fr 5fr;
-  gap: var(--space-1) var(--gutter);
-  padding-block: var(--space-2);
-  border-bottom: var(--border) solid var(--ink);
-  align-items: start;
+  border-top: var(--line);
+  transition: background-color 0.15s;
 }
 
-a.episode:hover {
-  text-decoration: none;
+.episode > * {
+  padding: var(--space-3) var(--pad);
 }
 
-a.episode:hover .episode__title {
-  text-decoration: underline;
-  text-decoration-thickness: var(--rule-4);
-  text-underline-offset: 0.2em;
+.episode > * + * {
+  border-left: var(--line);
+}
+
+.episode > .art {
+  grid-column: span 2;
+  aspect-ratio: auto;
+  background: none;
 }
 
 .episode__code {
-  font-size: var(--t-lead);
+  grid-column: span 2;
+}
+
+.episode__code + div {
+  grid-column: span 4;
+}
+
+.episode__overview {
+  grid-column: span 4;
+}
+
+a.episode:hover {
+  background-color: var(--hover);
+}
+
+/* The still sits in its cell like a picture in a frame. */
+.episode > .art::after {
+  display: none;
+}
+
+.episode > .art img {
+  aspect-ratio: 16 / 9;
+  height: auto;
+  outline: var(--line);
+  outline-offset: calc(-1 * var(--hairline));
+  background: var(--wash);
+}
+
+.episode > .art .progress {
+  inset: auto var(--pad) var(--space-3) var(--pad);
+}
+
+.episode__code {
+  font-size: var(--t-h2);
   line-height: 1.1;
   font-variant-numeric: tabular-nums;
-  text-align: right;
 }
 
 .episode__code span {
@@ -1166,9 +1559,7 @@ a.episode:hover .episode__title {
 }
 
 .episode__title {
-  font-size: var(--t-lead);
-  line-height: 1.2;
-  margin-bottom: var(--space-1);
+  margin-bottom: var(--space-2);
 }
 
 .episode__tags {
@@ -1182,8 +1573,9 @@ a.episode:hover .episode__title {
   color: var(--grey);
 }
 
+/* The episode in the player: its title in bold, and a Selected tag. */
 .episode--current .episode__title {
-  font-weight: 700;
+  font-weight: 650;
 }
 
 .episode--missing {
@@ -1204,60 +1596,177 @@ a.episode:hover .episode__title {
   opacity: 0.35;
 }
 
+/* Narrow: the still across the row; under it the code and the title
+   (no line between, as no column edge there matches another band's);
+   then the overview. */
 @media (max-width: 900px) {
-  .episode {
-    grid-template-columns: 1fr 3fr;
+  .episode > * {
+    padding: var(--space-2) var(--pad);
+  }
+
+  .episode > .art {
+    grid-column: 1 / -1;
+  }
+
+  .episode__code {
+    grid-column: span 3;
+    font-size: var(--t-h3);
+  }
+
+  .episode__code + div {
+    grid-column: span 9;
+    padding-left: 0;
+  }
+
+  .episode > * + * {
+    border-left: 0;
+  }
+
+  .episode__code,
+  .episode__code + div,
+  .episode__overview {
+    border-top: var(--line);
   }
 
   .episode__overview {
     grid-column: 1 / -1;
   }
+
+  .episode__overview:empty {
+    display: none;
+  }
 }
 
-.now {
-  padding-top: var(--space-3);
-}
+/* ---- Browse filters: cells on the grid, each a label over its control ---- */
 
-.now__code {
-  font-size: var(--t-head);
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-}
-
-/* ---- Browse filters --------------------------------------------------------- */
-
-.filters {
+.filter {
   display: flex;
-  flex-wrap: wrap;
-  align-items: end;
-  gap: var(--space-2) var(--gutter);
-  margin-bottom: var(--space-4);
-}
-
-.filters .field {
-  min-width: 10rem;
+  flex-direction: column;
+  gap: var(--space-1);
+  grid-column: span 2;
+  padding: var(--space-2) var(--pad);
 }
 
 .filters__search {
-  flex: 1 1 16rem;
+  position: relative;
+  grid-column: span 6;
 }
 
-.check {
-  display: flex;
-  align-items: center;
-  gap: var(--space-1);
-  height: 2.4rem;
+.filter + .filter {
+  border-left: var(--line);
 }
 
-.check input {
-  width: 1rem;
-  height: 1rem;
+.filter__input {
+  width: 100%;
+  min-height: 2rem;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  font-size: var(--t-lead);
+  letter-spacing: -0.01em;
+}
+
+.filter__input[type="search"] {
+  -webkit-appearance: none;
+  appearance: none;
+  caret-color: transparent; /* the caret is drawn below */
+}
+
+.filter__input:focus-visible {
+  outline: none;
+}
+
+.filter__input[type="search"]::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+/* The search cell shows focus with its caret; the others with an outline. */
+.filter:not(.filters__search):focus-within {
+  outline: 2px solid var(--ink);
+  outline-offset: -3px;
+}
+
+.filter--check {
+  cursor: pointer;
+}
+
+.filter--check input {
+  width: 1.25rem;
+  height: 1.25rem;
+  margin: 0.35rem 0 0;
   accent-color: var(--ink);
+}
+
+@media (max-width: 900px) {
+  .filter,
+  .filters__search {
+    grid-column: span 6;
+  }
+
+  .filter + .filter {
+    border-left: 0;
+  }
+
+  .filter:nth-child(even) {
+    border-left: var(--line);
+  }
+
+  .filter:nth-child(n + 3) {
+    border-top: var(--line);
+  }
+}
+
+/* The search caret: a line that fades out and back in, slowly, and
+   holds still while typing. */
+.caret {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 2px;
+  background: var(--ink);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.caret--on {
+  animation: caret-blink 2s ease-in-out infinite;
+}
+
+@keyframes caret-blink {
+  0%,
+  35% {
+    opacity: 1;
+  }
+
+  55%,
+  85% {
+    opacity: 0;
+  }
+
+  100% {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .caret--on {
+    animation: none;
+    opacity: 1;
+  }
+}
+
+.caret__mirror {
+  position: absolute;
+  top: 0;
+  left: 0;
+  visibility: hidden;
+  white-space: pre;
 }
 
 /* ---- Panels (Fix match) ------------------------------------------------------- */
 
-.panel {
-  margin-top: var(--space-3);
-  padding-top: var(--space-2);
+.panel .section__head + .muted {
+  margin-bottom: var(--space-2);
 }

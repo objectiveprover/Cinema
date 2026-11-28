@@ -213,7 +213,7 @@ defmodule CinemaWeb.PlayerTest do
     assert_push_event(view, "player:load", %{item: nil, autoplay: true})
 
     html = render(view)
-    assert html =~ "Bloopers</h1>"
+    assert html =~ "Bloopers</h2>"
     refute html =~ "episode--current"
 
     view |> element("a", "Back to S01E01") |> render_click()

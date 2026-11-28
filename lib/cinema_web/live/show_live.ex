@@ -376,10 +376,33 @@ defmodule CinemaWeb.ShowLive do
         </:overlay>
       </.player>
 
-      <section :if={@extra} class="now grid">
-        <div class="span-6">
-          <p class="now__code">{extra_label(@extra.extra_kind)}</p>
-          <h1 class="head">{@extra.title}</h1>
+      <.subtitles_modal
+        :if={@subtitling and (@extra || @file) != nil}
+        file={@extra || @file}
+        title={subtitles_title(@extra, @episode, @file)}
+        showing={@subtitle_showing}
+      />
+
+      <dl class="credits">
+        <div :if={@show.crew != []} class="credits__group">
+          <dt>Created by</dt>
+          <dd :for={person <- @show.crew}>{person["name"]}</dd>
+        </div>
+        <div :if={@show.cast != []} class="credits__group credits__group--wide">
+          <dt>Starring</dt>
+          <dd :for={person <- Enum.take(@show.cast, 8)}>{person["name"]}</dd>
+        </div>
+      </dl>
+
+      <div class="masthead">
+        <h1 class="display"><.link navigate={~p"/shows/#{@show.id}"}>{@show.name}</.link></h1>
+        <p class="masthead__end"><span class="masthead__year">{short_year(@show.year)}</span></p>
+      </div>
+
+      <section :if={@extra} class="now split">
+        <div class="pane">
+          <p class="label now__code">{extra_label(@extra.extra_kind)}</p>
+          <h2>{@extra.title}</h2>
           <p class="small muted">
             {[
               @extra.season_number &&
@@ -394,7 +417,7 @@ defmodule CinemaWeb.ShowLive do
             |> Enum.join(" · ")}
           </p>
         </div>
-        <div class="from-7">
+        <div class="pane">
           <div class="actions">
             <.link :if={@episode} patch={episode_path(@show, @episode)} class="button">
               Back to {code(@episode.season_number, episode_numbers(@episode, @file))}
@@ -404,10 +427,12 @@ defmodule CinemaWeb.ShowLive do
         </div>
       </section>
 
-      <section :if={@episode && !@extra} class="now grid">
-        <div class="span-6">
-          <p class="now__code">{code(@episode.season_number, episode_numbers(@episode, @file))}</p>
-          <h1 class="head">{@episode.name}</h1>
+      <section :if={@episode && !@extra} class="now split">
+        <div class="pane">
+          <p class="label now__code">
+            {code(@episode.season_number, episode_numbers(@episode, @file))}
+          </p>
+          <h2>{@episode.name}</h2>
           <p class="small muted">
             {[date(@episode.air_date), runtime(@episode.runtime)]
             |> Enum.reject(&is_nil/1)
@@ -418,7 +443,7 @@ defmodule CinemaWeb.ShowLive do
             progress={@progress[@episode.id]}
           />
         </div>
-        <div class="from-7">
+        <div class="pane">
           <p>{@episode.overview}</p>
           <div class="actions">
             <.watched_button ids={[@episode.id]} watched={finished?(@progress, @episode.id)} label="" />
@@ -448,31 +473,8 @@ defmodule CinemaWeb.ShowLive do
         </div>
       </section>
 
-      <.subtitles_modal
-        :if={@subtitling and (@extra || @file) != nil}
-        file={@extra || @file}
-        title={subtitles_title(@extra, @episode, @file)}
-        showing={@subtitle_showing}
-      />
-
-      <dl class="credits rule-2" style="margin-top: var(--space-4)">
-        <div :if={@show.crew != []} class="credits__group">
-          <dt>Created by</dt>
-          <dd :for={person <- @show.crew}>{person["name"]}</dd>
-        </div>
-        <div :if={@show.cast != []} class="credits__group credits__group--wide">
-          <dt>Starring</dt>
-          <dd :for={person <- Enum.take(@show.cast, 8)}>{person["name"]}</dd>
-        </div>
-      </dl>
-
-      <div class="masthead">
-        <.link navigate={~p"/shows/#{@show.id}"} class="display">{@show.name}</.link>
-        <span class="masthead__year">{short_year(@show.year)}</span>
-      </div>
-
-      <section class="grid about rule-2">
-        <div class="about__text">
+      <section class="about split">
+        <div class="pane about__text">
           <p :if={@show.tagline} class="tagline lead">{@show.tagline}</p>
           <p class="lead">{@show.overview}</p>
           <div class="actions">
@@ -484,7 +486,7 @@ defmodule CinemaWeb.ShowLive do
             <button type="button" class="button" phx-click="edit">Edit</button>
           </div>
         </div>
-        <dl class="about__specs cells">
+        <dl class="pane about__specs cells">
           <.cell
             :if={@show.kind != ShowKind.default()}
             label="Type"
@@ -556,11 +558,11 @@ defmodule CinemaWeb.ShowLive do
 
       <section
         :for={%{season: season, episodes: episodes} <- @seasons}
-        class="season rule-3"
+        class="season"
         id={"season-#{season.season_number}"}
       >
         <div class="section__head">
-          <h2 class="head">{season_title(@show.kind, season.season_number, season.name)}</h2>
+          <h2>{season_title(@show.kind, season.season_number, season.name)}</h2>
           <.watched_button
             ids={available_ids(episodes)}
             watched={all_finished?(@progress, available_ids(episodes))}
@@ -588,8 +590,8 @@ defmodule CinemaWeb.ShowLive do
         <% end %>
       </section>
 
-      <section :if={@extras != []} class="section rule-3">
-        <h2 class="head section__head">Extras</h2>
+      <section :if={@extras != []} class="section">
+        <h2 class="section__head">Extras</h2>
         <ul class="list">
           <li :for={extra <- @extras}>
             <span class="small muted">
@@ -635,7 +637,7 @@ defmodule CinemaWeb.ShowLive do
       E{pad(@episode.episode_number)}<span>S{pad(@episode.season_number)}</span>
     </p>
     <div>
-      <p class="episode__title">{@episode.name}</p>
+      <h3 class="episode__title">{@episode.name}</h3>
       <div class="episode__tags">
         <span :if={@current} class="tag">Selected</span>
         <span :if={@episode.runtime} class="tag tag--muted">{runtime(@episode.runtime)}</span>

@@ -69,47 +69,100 @@ defmodule CinemaWeb.LibraryLive do
     <Layouts.app flash={@flash} nav={@nav}>
       <div class="masthead">
         <h1 class="title">{@library.name}</h1>
-        <span class="masthead__year">{@total}</span>
+        <p class="masthead__end">
+          <span class="masthead__year">{@total}</span>
+          <span class="label">{if @total == 1, do: "Title", else: "Titles"}</span>
+        </p>
       </div>
 
-      <section class="rule-2" style="padding-top: var(--space-3)">
-        <form id="filters" class="filters" phx-change="filter" phx-submit="filter">
-          <label class="field filters__search">
-            <span class="small muted">Search</span>
-            <input
-              class="input"
-              type="search"
-              name="q"
-              value={@filters["q"]}
-              phx-debounce="200"
-              autocomplete="off"
-            />
-          </label>
-          <label class="field">
-            <span class="small muted">Genre</span>
-            <select class="select" name="genre">
-              {Phoenix.HTML.Form.options_for_select([{"All", ""} | @genres], @filters["genre"] || "")}
-            </select>
-          </label>
-          <label class="field">
-            <span class="small muted">Sort by</span>
-            <select class="select" name="sort">
-              {Phoenix.HTML.Form.options_for_select(@sorts, @filters["sort"] || "title")}
-            </select>
-          </label>
-          <label class="check">
-            <input type="checkbox" name="unwatched" value="1" checked={@filters["unwatched"] == "1"} />
-            <span>Unwatched only</span>
-          </label>
-        </form>
+      <form id="filters" class="filters" phx-change="filter" phx-submit="filter">
+        <label class="filter filters__search">
+          <span class="label">Search</span>
+          <input
+            class="filter__input"
+            type="search"
+            name="q"
+            value={@filters["q"]}
+            phx-debounce="200"
+            autocomplete="off"
+          />
+          <span
+            id="search-caret"
+            class="caret"
+            phx-hook=".SearchCaret"
+            phx-update="ignore"
+            aria-hidden="true"
+          ></span>
+        </label>
+        <label class="filter">
+          <span class="label">Genre</span>
+          <select class="filter__input" name="genre">
+            {Phoenix.HTML.Form.options_for_select([{"All", ""} | @genres], @filters["genre"] || "")}
+          </select>
+        </label>
+        <label class="filter">
+          <span class="label">Sort by</span>
+          <select class="filter__input" name="sort">
+            {Phoenix.HTML.Form.options_for_select(@sorts, @filters["sort"] || "title")}
+          </select>
+        </label>
+        <label class="filter filter--check">
+          <span class="label">Unwatched only</span>
+          <input type="checkbox" name="unwatched" value="1" checked={@filters["unwatched"] == "1"} />
+        </label>
+      </form>
+      <script :type={Phoenix.LiveView.ColocatedHook} name=".SearchCaret">
+        // The search field's caret: a line that follows the real (hidden)
+        // caret and fades in and out. A hidden copy of the text before the
+        // caret, in the field's font, measures where it goes.
+        export default {
+          mounted() {
+            this.input = this.el.parentElement.querySelector("input")
+            this.mirror = document.createElement("span")
+            this.mirror.className = "caret__mirror"
+            this.el.appendChild(this.mirror)
+            this.place = () => requestAnimationFrame(() => this.update())
+            this.restart = () => {
+              this.el.classList.remove("caret--on")
+              void this.el.offsetWidth
+              this.place()
+            }
+            this.onSelection = () => { if (document.activeElement === this.input) this.place() }
+            for (const event of ["focus", "blur", "click", "keyup", "select", "scroll"])
+              this.input.addEventListener(event, this.place)
+            this.input.addEventListener("input", this.restart)
+            this.input.addEventListener("keydown", this.restart)
+            document.addEventListener("selectionchange", this.onSelection)
+          },
+          destroyed() {
+            document.removeEventListener("selectionchange", this.onSelection)
+          },
+          update() {
+            const {input, mirror, el} = this
+            const style = getComputedStyle(input)
+            for (const p of ["fontFamily", "fontSize", "fontWeight", "letterSpacing", "fontFeatureSettings"])
+              mirror.style[p] = style[p]
+            mirror.textContent = input.value.slice(0, input.selectionStart ?? input.value.length)
+            const x = input.offsetLeft + mirror.getBoundingClientRect().width - input.scrollLeft
+            const height = parseFloat(style.fontSize) * 1.15
+            el.style.height = `${height}px`
+            el.style.transform =
+              `translate(${Math.min(x, input.offsetLeft + input.clientWidth)}px, ` +
+              `${input.offsetTop + (input.offsetHeight - height) / 2}px)`
+            const on = document.activeElement === input && input.selectionStart === input.selectionEnd
+            el.classList.toggle("caret--on", on)
+          }
+        }
+      </script>
 
+      <section class="section section--tiles">
         <p :if={@total == 0} class="muted">
           Nothing yet. Drop files into <span class="num">Inbox/{@library.dir_name}</span>
           in the Media directory to import them.
         </p>
         <p :if={@total > 0 and @titles == []} class="muted">Nothing matches.</p>
 
-        <div class="tiles tiles--browse">
+        <div :if={@titles != []} class="tiles tiles--browse">
           <.tile :for={title <- @titles} title={title} progress={@progress[title.id]} />
         </div>
       </section>

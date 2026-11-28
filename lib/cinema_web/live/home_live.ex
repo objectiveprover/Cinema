@@ -39,7 +39,7 @@ defmodule CinemaWeb.HomeLive do
 
     assign(socket,
       continue: Progress.continue_watching(6),
-      movies: Progress.recommended_movies(8),
+      movies: Progress.recommended_movies(6),
       sections: sections,
       empty?: Enum.all?(sections, &(&1.total == 0))
     )
@@ -54,11 +54,11 @@ defmodule CinemaWeb.HomeLive do
   def render(assigns) do
     ~H"""
     <Layouts.app flash={@flash} nav={@nav}>
-      <section :if={@empty?} class="grid empty">
-        <div class="span-6">
-          <h1 class="display empty__title">Cinema</h1>
+      <section :if={@empty?} class="split empty">
+        <div class="pane">
+          <h1 class="display">Cinema</h1>
         </div>
-        <div class="from-7">
+        <div class="pane">
           <p class="lead">Nothing here yet.</p>
           <p class="muted">
             Drop movies into <span class="num">Inbox/Movies</span>
@@ -68,9 +68,11 @@ defmodule CinemaWeb.HomeLive do
         </div>
       </section>
 
-      <div :if={not @empty?} class="grid band">
-        <section class="span-6" aria-labelledby="continue">
-          <h2 id="continue" class="head section__head">Continue watching</h2>
+      <h1 :if={not @empty?} class="visually-hidden">Home</h1>
+
+      <div :if={not @empty?} class="split">
+        <section class="pane" aria-labelledby="continue">
+          <h2 id="continue" class="section__head">Continue watching</h2>
           <p :if={@continue == []} class="muted">
             Shows you start watching appear here, at the episode to watch next.
           </p>
@@ -92,20 +94,20 @@ defmodule CinemaWeb.HomeLive do
           </.link>
         </section>
 
-        <section class="from-7" aria-labelledby="to-watch">
-          <h2 id="to-watch" class="head section__head">Movies to watch</h2>
+        <section class="pane" aria-labelledby="to-watch">
+          <h2 id="to-watch" class="section__head">Movies to watch</h2>
           <p :if={@movies == []} class="muted">Movies you haven't watched appear here.</p>
-          <div class="tiles tiles--4">
+          <div :if={@movies != []} class="tiles tiles--3">
             <.tile :for={pick <- @movies} title={pick.movie} progress={pick.progress} />
           </div>
         </section>
       </div>
 
-      <section :for={section <- @sections} :if={section.total > 0} class="section rule-2">
+      <section :for={section <- @sections} :if={section.total > 0} class="section">
         <div class="section__head">
-          <h2 class="head">{section.library.name}</h2>
-          <.link navigate={~p"/library/#{section.library.slug}"} class="small">
-            View all <span class="count">{section.total}</span>
+          <h2>{section.library.name}</h2>
+          <.link navigate={~p"/library/#{section.library.slug}"} class="more">
+            View all <span class="num">{section.total}</span>
           </.link>
         </div>
         <div class="tiles">

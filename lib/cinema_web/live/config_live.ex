@@ -635,17 +635,22 @@ defmodule CinemaWeb.ConfigLive do
   def render(assigns) do
     ~H"""
     <Layouts.app flash={@flash} nav={@nav}>
-      <h1 class="title page-title">Config</h1>
-      <nav class="tabs" aria-label="Config sections">
-        <.link
-          :for={{key, label} <- @tabs}
-          patch={~p"/config/#{key}"}
-          aria-current={@tab == key && "page"}
-        >
-          {label}
-          <span :if={key == :import and @tab == :import and @held != []} class="count">{length(@held)}</span>
-        </.link>
-      </nav>
+      <header class="section">
+        <h1 class="title page-title">Config</h1>
+        <nav class="tabs" aria-label="Config sections">
+          <.link
+            :for={{key, label} <- @tabs}
+            patch={~p"/config/#{key}"}
+            aria-current={@tab == key && "page"}
+          >
+            {label}
+            <span
+              :if={key == :import and @tab == :import and @held != []}
+              class="count"
+            >{length(@held)}</span>
+          </.link>
+        </nav>
+      </header>
 
       <.import_tab
         :if={@tab == :import}
@@ -675,9 +680,9 @@ defmodule CinemaWeb.ConfigLive do
 
   defp import_tab(assigns) do
     ~H"""
-    <section class="section rule-2">
+    <section class="section">
       <div class="section__head">
-        <h2 class="head">Needs attention</h2>
+        <h2>Needs attention</h2>
         <button type="button" class="button" phx-click="scan">Scan now</button>
       </div>
       <p :if={@held == []} class="muted">
@@ -687,8 +692,8 @@ defmodule CinemaWeb.ConfigLive do
       <.release :for={item <- @releases} item={item} results={@searches[item.id]} />
     </section>
 
-    <section :if={@active != []} class="section rule-3">
-      <h2 class="head section__head">In progress</h2>
+    <section :if={@active != []} class="section">
+      <h2 class="section__head">In progress</h2>
       <ul class="rows">
         <li :for={item <- @active}>
           <span class="video__path">{item.inbox_path}</span>
@@ -697,8 +702,8 @@ defmodule CinemaWeb.ConfigLive do
       </ul>
     </section>
 
-    <section class="section rule-3">
-      <h2 class="head section__head">Recent</h2>
+    <section class="section">
+      <h2 class="section__head">Recent</h2>
       <p :if={@recent == []} class="muted">No imports yet.</p>
       <ul class="rows">
         <li :for={{item, titles} <- @recent}>
@@ -742,7 +747,7 @@ defmodule CinemaWeb.ConfigLive do
   # and its seasons, each season with its own Edit.
   defp series_block(assigns) do
     ~H"""
-    <section class="attention-section rule-4" id={"series-#{@series.id}"}>
+    <section class="attention-section" id={"series-#{@series.id}"}>
       <div class="attention-show__head">
         <h3 class="release__name">{@series.name}</h3>
         <div class="form-row">
@@ -841,7 +846,7 @@ defmodule CinemaWeb.ConfigLive do
 
   defp release(assigns) do
     ~H"""
-    <article class="release rule-4" id={"release-#{@item.id}"}>
+    <article class="release" id={"release-#{@item.id}"}>
       <div class="release__head">
         <h3 class="release__name">{@item.inbox_path}</h3>
         <span class="small">
@@ -1445,9 +1450,9 @@ defmodule CinemaWeb.ConfigLive do
 
   defp libraries_tab(assigns) do
     ~H"""
-    <section class="section rule-2">
+    <section class="section">
       <div class="section__head">
-        <h2 class="head">
+        <h2>
           Libraries
           <span :if={@usage.ok?} class="count">{size(Enum.sum(Map.values(@usage.result)))}</span>
         </h2>
@@ -1456,8 +1461,8 @@ defmodule CinemaWeb.ConfigLive do
         In this order on Home. Each library keeps its files in its own folder of the Media directory,
         and imports what's dropped into its inbox.
       </p>
-      <ul>
-        <li :for={{library, index} <- Enum.with_index(@libraries)} class="row row--library">
+      <ul class="rows">
+        <li :for={{library, index} <- Enum.with_index(@libraries)} class="row--library">
           <div>
             <form
               :if={@renaming == library.id}
@@ -1513,8 +1518,8 @@ defmodule CinemaWeb.ConfigLive do
       </ul>
     </section>
 
-    <section class="section rule-3">
-      <h2 class="head section__head">New library</h2>
+    <section class="section">
+      <h2 class="section__head">New library</h2>
       <.form
         for={@form}
         id="new-library"
@@ -1562,9 +1567,9 @@ defmodule CinemaWeb.ConfigLive do
 
   defp trash_tab(assigns) do
     ~H"""
-    <section class="section rule-2">
+    <section class="section">
       <div class="section__head">
-        <h2 class="head">
+        <h2>
           Trash
           <span :if={@entries != []} class="count">{size(Enum.sum_by(@entries, & &1.size))}</span>
         </h2>
@@ -1631,8 +1636,8 @@ defmodule CinemaWeb.ConfigLive do
   defp settings_tab(assigns) do
     ~H"""
     <.form for={@form} id="settings" phx-change="validate_settings" phx-submit="save_settings">
-      <section class="section rule-2">
-        <h2 class="head section__head">Playback</h2>
+      <section class="section">
+        <h2 class="section__head">Playback</h2>
         <div class="form-grid">
           <.setting
             field={@form[:audio_languages]}
@@ -1659,8 +1664,8 @@ defmodule CinemaWeb.ConfigLive do
         </div>
       </section>
 
-      <section class="section rule-3">
-        <h2 class="head section__head">Transcoding</h2>
+      <section class="section">
+        <h2 class="section__head">Transcoding</h2>
         <div class="form-grid">
           <label class="field">
             <span class="small muted">Hardware encoding</span>
@@ -1686,8 +1691,8 @@ defmodule CinemaWeb.ConfigLive do
         </div>
       </section>
 
-      <section class="section rule-3">
-        <h2 class="head section__head">Inboxes</h2>
+      <section class="section">
+        <h2 class="section__head">Inboxes</h2>
         <div class="form-grid">
           <.setting
             field={@form[:stability_seconds]}
@@ -1737,54 +1742,62 @@ defmodule CinemaWeb.ConfigLive do
 
   defp status_tab(assigns) do
     ~H"""
-    <section class="section rule-2">
-      <dl class="specs">
-        <div class="specs__group rule-4">
-          <h3 class="label">Service</h3>
-          <.spec label="Version" value={@status.version} />
-          <.spec label="Config file" value={@status.config_path} />
-          <.spec label="Config version" value={@status.config_version} />
-        </div>
+    <section class="section">
+      <div class="specs">
+        <section class="specs__group">
+          <h2>Service</h2>
+          <dl>
+            <.spec label="Version" value={@status.version} />
+            <.spec label="Config file" value={@status.config_path} />
+            <.spec label="Config version" value={@status.config_version} />
+          </dl>
+        </section>
 
-        <div class="specs__group rule-4">
-          <h3 class="label">Storage</h3>
-          <.spec
-            :for={
-              {key, label} <- [
-                media_dir: "Media",
-                main_db: "Database",
-                metadata_db: "Metadata",
-                images: "Images",
-                cache: "Cache"
-              ]
-            }
-            label={label}
-            value={@status[key]}
-            size={@usage.ok? && size(@usage.result[key])}
-          />
-        </div>
+        <section class="specs__group">
+          <h2>Storage</h2>
+          <dl>
+            <.spec
+              :for={
+                {key, label} <- [
+                  media_dir: "Media",
+                  main_db: "Database",
+                  metadata_db: "Metadata",
+                  images: "Images",
+                  cache: "Cache"
+                ]
+              }
+              label={label}
+              value={@status[key]}
+              size={@usage.ok? && size(@usage.result[key])}
+            />
+          </dl>
+        </section>
 
-        <div class="specs__group rule-4">
-          <h3 class="label">Secrets</h3>
-          <.spec
-            :for={{name, set?} <- @status.secrets}
-            label={name}
-            value={if set?, do: "Set", else: "Not set"}
-            muted={!set?}
-          />
-        </div>
+        <section class="specs__group">
+          <h2>Secrets</h2>
+          <dl>
+            <.spec
+              :for={{name, set?} <- @status.secrets}
+              label={name}
+              value={if set?, do: "Set", else: "Not set"}
+              muted={!set?}
+            />
+          </dl>
+        </section>
 
-        <div class="specs__group rule-4">
-          <h3 class="label">Tools</h3>
-          <.spec :for={{label, value} <- @status.transcoding} label={label} value={value} />
-          <.spec
-            :for={{tool, path} <- @status.tools}
-            label={tool}
-            value={path || "Not found"}
-            muted={!path}
-          />
-        </div>
-      </dl>
+        <section class="specs__group">
+          <h2>Tools</h2>
+          <dl>
+            <.spec :for={{label, value} <- @status.transcoding} label={label} value={value} />
+            <.spec
+              :for={{tool, path} <- @status.tools}
+              label={tool}
+              value={path || "Not found"}
+              muted={!path}
+            />
+          </dl>
+        </section>
+      </div>
     </section>
     """
   end

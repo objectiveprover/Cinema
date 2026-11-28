@@ -233,20 +233,6 @@ defmodule CinemaWeb.MovieLive do
         item={@item}
       />
 
-      <section :if={@extra} class="now grid">
-        <div class="span-6">
-          <p class="now__code">{extra_label(@extra.extra_kind)}</p>
-          <h2 class="head">{@extra.title}</h2>
-          <p class="small muted">{seconds(@extra.duration)}</p>
-        </div>
-        <div class="from-7">
-          <div class="actions">
-            <.link patch={~p"/movies/#{@movie.id}"} class="button">Back to the movie</.link>
-            <button type="button" class="button" phx-click="subtitles">Subtitles</button>
-          </div>
-        </div>
-      </section>
-
       <dl class="credits">
         <.credit label="Directed by" people={crew(@movie, ["Director"])} />
         <.credit
@@ -262,11 +248,25 @@ defmodule CinemaWeb.MovieLive do
 
       <div class="masthead">
         <h1 class="display">{@movie.title}</h1>
-        <span class="masthead__year">{short_year(@movie.year)}</span>
+        <p class="masthead__end"><span class="masthead__year">{short_year(@movie.year)}</span></p>
       </div>
 
-      <section class="grid about rule-2">
-        <div class="about__text">
+      <section :if={@extra} class="now split">
+        <div class="pane">
+          <p class="label now__code">{extra_label(@extra.extra_kind)}</p>
+          <h2>{@extra.title}</h2>
+          <p class="small muted">{seconds(@extra.duration)}</p>
+        </div>
+        <div class="pane">
+          <div class="actions">
+            <.link patch={~p"/movies/#{@movie.id}"} class="button">Back to the movie</.link>
+            <button type="button" class="button" phx-click="subtitles">Subtitles</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="about split">
+        <div class="pane about__text">
           <p :if={@movie.tagline} class="tagline lead">{@movie.tagline}</p>
           <p class="lead">{@movie.overview}</p>
           <.progress :if={Progress.in_progress?(@progress)} progress={@progress} />
@@ -310,7 +310,7 @@ defmodule CinemaWeb.MovieLive do
             </button>
           </div>
         </div>
-        <dl class="about__specs cells">
+        <dl class="pane about__specs cells">
           <.cell label="Year" value={@movie.year} />
           <.cell label="Runtime" value={runtime(@movie.runtime)} />
           <.cell label="Rated" value={@movie.certification} />
@@ -344,8 +344,8 @@ defmodule CinemaWeb.MovieLive do
         title={@movie}
       />
 
-      <section :if={@movie.cast != []} class="section rule-3">
-        <h2 class="head section__head">Cast</h2>
+      <section :if={@movie.cast != []} class="section">
+        <h2 class="section__head">Cast</h2>
         <ul class="cast">
           <li :for={person <- @movie.cast}>
             <p class="cast__name">{person["name"]}</p>
@@ -354,8 +354,8 @@ defmodule CinemaWeb.MovieLive do
         </ul>
       </section>
 
-      <section :if={@files.extras != []} class="section rule-3">
-        <h2 class="head section__head">Extras</h2>
+      <section :if={@files.extras != []} class="section">
+        <h2 class="section__head">Extras</h2>
         <ul class="list">
           <li :for={extra <- @files.extras}>
             <span class="small muted">{extra_label(extra.extra_kind)}</span>
@@ -380,8 +380,8 @@ defmodule CinemaWeb.MovieLive do
         </ul>
       </section>
 
-      <section class="section rule-4">
-        <h2 class="label section__head">Files</h2>
+      <section class="section">
+        <h2 class="section__head">Files</h2>
         <ul class="list">
           <li :for={file <- @files.versions}>
             <span class="small muted">{file.version_label}</span>
