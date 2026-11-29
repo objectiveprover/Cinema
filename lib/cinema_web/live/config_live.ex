@@ -6,8 +6,8 @@ defmodule CinemaWeb.ConfigLive do
   use CinemaWeb, :live_view
 
   alias Cinema.{Catalog, Config, Import, Libraries, Paths, Settings, Trash}
-  alias Cinema.Catalog.{Movie, Show, ShowKind}
-  alias Cinema.Import.Attention
+  alias Cinema.Catalog.{Movie, Show, ShowKind, Store}
+  alias Cinema.Import.{Attention, Item}
   alias Cinema.Libraries.Library
 
   @tabs [
@@ -31,7 +31,9 @@ defmodule CinemaWeb.ConfigLive do
        tabs: @tabs,
        searches: %{},
        renaming: nil,
-       modal: nil
+       modal: nil,
+       expanded: MapSet.new(),
+       rerunning: MapSet.new()
      )}
   end
 
@@ -46,15 +48,19 @@ defmodule CinemaWeb.ConfigLive do
   end
 
   defp load(socket, :import) do
-    held = Import.held()
+    active = Import.active()
+    {held, rerunning} = keep_rerunning(Import.held(), socket.assigns[:held] || [], active)
     {tv, releases} = Enum.split_with(held, &series_item?/1)
+    series = series(tv)
 
     assign(socket,
       held: held,
-      series: series(tv),
+      rerunning: rerunning,
+      series: series,
       releases: releases,
+      expanded: keep_open(socket.assigns.expanded, socket.assigns[:series] || [], series),
       movie_libraries: Enum.filter(Libraries.list(), &(&1.kind == "movies")),
-      active: Import.active(),
+      active: Enum.reject(active, &MapSet.member?(rerunning, &1.id)),
       recent: Import.recent()
     )
   end
@@ -129,6 +135,23 @@ defmodule CinemaWeb.ConfigLive do
     {:noreply, socket |> update(:searches, &Map.delete(&1, item.id)) |> load(:import)}
   end
 
+  def handle_event("unmatch", %{"id" => id, "path" => path}, socket) do
+    Import.unmatch(Import.get!(id), [path])
+    {:noreply, load(socket, :import)}
+  end
+
+  def handle_event("unmatch_season", %{"series" => id, "season" => n}, socket) do
+    with %{} = series <- find_series(socket, id),
+         %{} = season <- Enum.find(series.seasons, &(&1.number == String.to_integer(n))),
+         do:
+           for(
+             {item, paths} <- season |> matched_rows() |> by_item(),
+             do: Import.unmatch(item, paths)
+           )
+
+    {:noreply, load(socket, :import)}
+  end
+
   # ---- Modals: an extra, a subtitle's video, an episode
 
   def handle_event("open_extra", %{"id" => id, "path" => path}, socket) do
@@ -158,23 +181,36 @@ defmodule CinemaWeb.ConfigLive do
 
   def handle_event("open_edit", %{"id" => id, "path" => path}, socket) do
     item = Import.get!(id)
-    file = held_file(item, path)
-
-    {kind, seasons} =
-      case item.library.kind == "shows" && Import.show(item.library, file["tmdb_id"]) do
-        %Show{} = show -> {show.kind, Catalog.season_list(show)}
-        _ -> {nil, []}
-      end
-
-    modal = %{kind: :edit, item: item, file: file, show_kind: kind, seasons: seasons}
-    {:noreply, assign(socket, :modal, modal)}
+    {:noreply, assign(socket, :modal, edit_modal(item, held_file(item, path)))}
   end
 
-  def handle_event("move_season", %{"item_id" => id, "path" => path, "season" => season}, socket) do
-    item = Import.get!(id)
-    file = held_file(item, path)
-    Import.choose(item, path, %{"tmdb_id" => file["tmdb_id"], "season" => season})
-    {:noreply, socket |> assign(:modal, nil) |> load(:import)}
+  def handle_event("edit_change", params, %{assigns: %{modal: %{kind: :edit} = modal}} = socket),
+    do: {:noreply, assign(socket, :modal, edit_changed(modal, params))}
+
+  def handle_event("save_edit", params, %{assigns: %{modal: %{kind: :edit} = modal}} = socket) do
+    modal = edit_changed(modal, params)
+
+    if edit_ready?(modal) do
+      Import.choose(modal.item, modal.file["path"], edit_choice(modal))
+      {:noreply, socket |> assign(:modal, nil) |> load(:import)}
+    else
+      {:noreply, assign(socket, :modal, modal)}
+    end
+  end
+
+  # A season whose videos are all matched is one row until it's opened.
+  def handle_event("toggle_season", %{"key" => key}, socket) do
+    expanded = socket.assigns.expanded
+
+    {:noreply,
+     assign(
+       socket,
+       :expanded,
+       if(MapSet.member?(expanded, key),
+         do: MapSet.delete(expanded, key),
+         else: MapSet.put(expanded, key)
+       )
+     )}
   end
 
   def handle_event(
@@ -234,7 +270,7 @@ defmodule CinemaWeb.ConfigLive do
 
   def handle_event("choose_series_show", %{"series" => id, "tmdb_id" => tmdb_id}, socket) do
     with %{} = series <- find_series(socket, id) do
-      for {item, paths} <- Attention.series_files(series),
+      for {item, paths} <- series_show_files(series),
           do: Import.choose_show(item, paths, String.to_integer(tmdb_id))
     end
 
@@ -468,6 +504,139 @@ defmodule CinemaWeb.ConfigLive do
   # search that finds nothing is tried as a movie too, since a movie
   # dropped into a TV library's inbox is searched as a show; `movie` is
   # the one that matched.
+  # ---- The Edit popup of a video: its season and episode, and how it joins
+  # the other files of that episode (or movie)
+
+  defp edit_modal(item, file) do
+    show = item.library.kind == "shows" && Import.show(item.library, file["tmdb_id"])
+    show = if match?(%Show{}, show), do: show
+    season = Attention.season_of(file)
+    episodes = season_episodes(show, season)
+    choice = Map.get(item.manual, file["path"], %{})
+
+    %{
+      kind: :edit,
+      item: item,
+      file: file,
+      show: show,
+      show_kind: show && show.kind,
+      seasons: if(show, do: Catalog.season_list(show), else: []),
+      season: season,
+      episodes: episodes,
+      number: listed(current_number(file), episodes),
+      as: choice["as"] || "part",
+      of: choice["of"],
+      part: choice["part"],
+      edition: choice["edition"]
+    }
+    |> with_meets()
+  end
+
+  defp season_episodes(%Show{} = show, season) when is_integer(season),
+    do: Store.season_episodes(show, season)
+
+  defp season_episodes(_show, _season), do: []
+
+  defp current_number(file),
+    do: List.first(file["episodes"] || get_in(file, ["guess", "episodes"]) || [])
+
+  defp listed(n, episodes), do: if(Enum.any?(episodes, &(&1.episode_number == n)), do: n)
+
+  # The files the video meets as the chosen episode, and the choices that
+  # depend on them: which one it joins, and its place among the parts.
+  defp with_meets(modal) do
+    meets =
+      cond do
+        modal.show && modal.number ->
+          Import.meets(modal.item, modal.file, modal.season, modal.number)
+
+        modal.show ->
+          []
+
+        true ->
+          Import.meets(modal.item, modal.file)
+      end
+
+    library = Enum.filter(meets, &(&1["in"] == "library"))
+    as = if modal.as == "replace" and library == [], do: "part", else: modal.as
+    offered = if as == "replace", do: library, else: meets
+    of = if Enum.any?(offered, &(&1["ref"] == modal.of)), do: modal.of, else: first_ref(offered)
+    parts = Enum.find_value(meets, 1, &(&1["ref"] == of && &1["parts"]))
+
+    part =
+      if is_integer(modal.part) and modal.part in 1..(parts + 1), do: modal.part, else: parts + 1
+
+    %{modal | of: of, part: part, as: as} |> Map.merge(%{meets: meets, parts: parts})
+  end
+
+  defp first_ref([%{"ref" => ref} | _]), do: ref
+  defp first_ref([]), do: nil
+
+  defp edit_changed(modal, params) do
+    season = int(params["season"]) || modal.season
+
+    {episodes, number} =
+      if season == modal.season,
+        do: {modal.episodes, int(params["episode"]) || modal.number},
+        else: season_episodes(modal.show, season) |> then(&{&1, listed(modal.number, &1)})
+
+    of = params["of"] || modal.of
+
+    %{
+      modal
+      | season: season,
+        episodes: episodes,
+        number: listed(number, episodes) || if(modal.show, do: nil, else: number),
+        as:
+          if(params["as"] in ~w(part quality alternate replace), do: params["as"], else: modal.as),
+        of: of,
+        part: if(of == modal.of, do: int(params["part"]) || modal.part),
+        edition: params["edition"] || modal.edition
+    }
+    |> with_meets()
+  end
+
+  defp int(nil), do: nil
+  defp int(n) when is_integer(n), do: n
+
+  defp int(text) do
+    case Integer.parse(to_string(text)) do
+      {n, ""} -> n
+      _ -> nil
+    end
+  end
+
+  defp edit_ready?(%{show: %Show{}, number: nil}), do: false
+
+  defp edit_ready?(%{meets: [_ | _], as: "alternate", edition: name}),
+    do: (name || "") |> String.trim() != ""
+
+  defp edit_ready?(_modal), do: true
+
+  # What Save records for the video (`Cinema.Import.choose/3`).
+  defp edit_choice(modal) do
+    file = modal.file
+
+    numbers =
+      if modal.season == Attention.season_of(file) and modal.number == current_number(file) and
+           file["episodes"] not in [nil, []],
+         do: file["episodes"],
+         else: [modal.number]
+
+    episode = if modal.show, do: %{"season" => modal.season, "episodes" => numbers}, else: %{}
+
+    join =
+      case {modal.meets, modal.as} do
+        {[], _} -> %{}
+        {_, "part"} -> %{"as" => "part", "of" => modal.of, "part" => modal.part}
+        {_, "alternate"} -> %{"as" => "alternate", "edition" => modal.edition}
+        {_, "replace"} -> %{"as" => "replace", "of" => modal.of}
+        {_, as} -> %{"as" => as}
+      end
+
+    %{"tmdb_id" => file["tmdb_id"]} |> Map.merge(episode) |> Map.merge(join)
+  end
+
   defp typed_search(kind, query, year) do
     query = String.trim(query)
 
@@ -622,6 +791,42 @@ defmodule CinemaWeb.ConfigLive do
     end
   end
 
+  # A release listed here that's being tried again (a match chosen, an
+  # Unmatch, Try again) stays where it was, as it was shown, until the run
+  # is over: then its rows change in place instead of leaving the list and
+  # coming back. Returns the releases to list and the ids of those running.
+  defp keep_rerunning(held, shown, active) do
+    shown = Map.new(shown, &{&1.id, &1})
+
+    running =
+      for item <- active, previous = shown[item.id], do: %{item | status: previous.status}
+
+    {Enum.sort_by(held ++ running, &{DateTime.to_unix(&1.inserted_at), &1.id}),
+     MapSet.new(running, & &1.id)}
+  end
+
+  # A season that was listing its videos keeps listing them when it becomes
+  # all matched (it would fold into one row under the user's hands).
+  defp keep_open(expanded, before, now) do
+    showing =
+      for series <- before,
+          season <- series.seasons,
+          key = season_key(series, season),
+          !season.matched or MapSet.member?(expanded, key),
+          into: MapSet.new(),
+          do: key
+
+    now
+    |> Enum.flat_map(fn series ->
+      for season <- series.seasons, season.matched, do: season_key(series, season)
+    end)
+    |> Enum.filter(&MapSet.member?(showing, &1))
+    |> MapSet.new()
+    |> MapSet.union(expanded)
+  end
+
+  defp season_key(series, season), do: "#{series.id}:#{season.number}"
+
   defp find_series(socket, id), do: Enum.find(socket.assigns.series, &(&1.id == id))
 
   # The seasons a season's episodes can move to: the show's (as catalogued)
@@ -732,6 +937,8 @@ defmodule CinemaWeb.ConfigLive do
         recent={@recent}
         searches={@searches}
         movie_libraries={@movie_libraries}
+        expanded={@expanded}
+        rerunning={@rerunning}
       />
       <.libraries_tab
         :if={@tab == :libraries}
@@ -765,12 +972,15 @@ defmodule CinemaWeb.ConfigLive do
         series={series}
         search={@searches[series.id]}
         movie_libraries={@movie_libraries}
+        expanded={@expanded}
+        rerunning={@rerunning}
       />
       <.release
         :for={item <- @releases}
         item={item}
         search={@searches[item.id]}
         movie_libraries={@movie_libraries}
+        busy={MapSet.member?(@rerunning, item.id)}
       />
     </section>
 
@@ -825,10 +1035,13 @@ defmodule CinemaWeb.ConfigLive do
   attr :series, :map, required: true
   attr :search, :map, default: nil
   attr :movie_libraries, :list, default: []
+  attr :expanded, :any, default: MapSet.new()
+  attr :rerunning, :any, default: MapSet.new(), doc: "ids of its releases being tried again"
 
   # A series held for the user: its name and type, then its loose episodes
   # and its seasons, each season with its own Edit. A season whose videos are
-  # all matched is one row, its videos counted rather than listed.
+  # all matched is one row, its videos counted rather than listed, until
+  # it's opened.
   defp series_block(assigns) do
     ~H"""
     <section class="attention-section" id={"series-#{@series.id}"}>
@@ -853,10 +1066,14 @@ defmodule CinemaWeb.ConfigLive do
         </div>
       </div>
 
-      <div :if={!@series.tmdb_id} class="video">
+      <div :if={series_search?(@series)} class="video">
         <div>
           <p class="label">Search TMDB shows</p>
-          <p class="small muted">The show you pick is used for every video of this series.</p>
+          <p class="small muted">
+            {if @series.tmdb_id,
+              do: "The show you pick is used for the videos that aren't matched.",
+              else: "The show you pick is used for every video of this series."}
+          </p>
         </div>
         <div class="stack">
           <form
@@ -899,7 +1116,12 @@ defmodule CinemaWeb.ConfigLive do
         </div>
       </div>
 
-      <.file_row :for={row <- @series.loose} item={row.item} file={row.file} />
+      <.file_row
+        :for={row <- @series.loose}
+        item={row.item}
+        file={row.file}
+        busy={MapSet.member?(@rerunning, row.item.id)}
+      />
 
       <div :for={season <- @series.seasons} class="attention-season">
         <div class="attention-season__head">
@@ -910,7 +1132,30 @@ defmodule CinemaWeb.ConfigLive do
             <span :if={season.matched} class="tag tag--muted">{season_count(season.rows)}</span>
           </div>
           <div class="attention-season__end">
+            <button
+              :if={season.matched}
+              type="button"
+              class="link-button"
+              phx-click="toggle_season"
+              phx-value-key={"#{@series.id}:#{season.number}"}
+              aria-expanded={to_string(MapSet.member?(@expanded, "#{@series.id}:#{season.number}"))}
+            >
+              {if MapSet.member?(@expanded, "#{@series.id}:#{season.number}"),
+                do: "Hide episodes",
+                else: "Show episodes"}
+            </button>
             <span :if={season.matched} class="tag tag--muted">Matched</span>
+            <button
+              :if={matched_rows(season) != []}
+              type="button"
+              class="button"
+              phx-click="unmatch_season"
+              phx-value-series={@series.id}
+              phx-value-season={season.number}
+              data-confirm={unmatch_season_confirm(@series.kind, season)}
+            >
+              Unmatch
+            </button>
             <button
               :if={@series.tmdb_id && season.number != 0}
               type="button"
@@ -925,9 +1170,10 @@ defmodule CinemaWeb.ConfigLive do
         </div>
         <.file_row
           :for={row <- season.rows}
-          :if={!season.matched}
+          :if={!season.matched or MapSet.member?(@expanded, "#{@series.id}:#{season.number}")}
           item={row.item}
           file={row.file}
+          busy={MapSet.member?(@rerunning, row.item.id)}
         />
       </div>
 
@@ -935,7 +1181,12 @@ defmodule CinemaWeb.ConfigLive do
         <div class="attention-season__head">
           <h4 class="attention-season__title">Subtitles</h4>
         </div>
-        <.file_row :for={row <- @series.subtitles} item={row.item} file={row.file} />
+        <.file_row
+          :for={row <- @series.subtitles}
+          item={row.item}
+          file={row.file}
+          busy={MapSet.member?(@rerunning, row.item.id)}
+        />
       </div>
     </section>
     """
@@ -944,10 +1195,11 @@ defmodule CinemaWeb.ConfigLive do
   attr :item, :map, required: true
   attr :search, :map, default: nil
   attr :movie_libraries, :list, default: []
+  attr :busy, :boolean, default: false, doc: "being tried again: its actions wait"
 
   defp release(assigns) do
     ~H"""
-    <article class="release" id={"release-#{@item.id}"}>
+    <article class="release" id={"release-#{@item.id}"} aria-busy={@busy && "true"}>
       <div class="release__head">
         <h3 class="release__name">{@item.inbox_path}</h3>
         <span class="small">
@@ -960,12 +1212,18 @@ defmodule CinemaWeb.ConfigLive do
       <div
         :if={@item.status in ["failed", "needs_match"]}
         class="form-row"
+        inert={@busy}
         style="margin-top: var(--space-2)"
       >
         <button type="button" class="button" phx-click="retry" phx-value-id={@item.id}>Try again</button>
       </div>
 
-      <div :if={@item.status == "duplicate"} class="form-row" style="margin-top: var(--space-2)">
+      <div
+        :if={@item.status == "duplicate"}
+        class="form-row"
+        style="margin-top: var(--space-2)"
+        inert={@busy}
+      >
         <button
           type="button"
           class="button"
@@ -996,7 +1254,7 @@ defmodule CinemaWeb.ConfigLive do
         </button>
       </div>
 
-      <.file_row :for={file <- @item.files} item={@item} file={file} />
+      <.file_row :for={file <- @item.files} item={@item} file={file} busy={@busy} />
 
       <div :if={@item.status == "needs_match" and unmatched(@item) != []} class="video">
         <div>
@@ -1009,7 +1267,7 @@ defmodule CinemaWeb.ConfigLive do
               else: "Pick the movie for the videos above."}
           </p>
         </div>
-        <div class="stack">
+        <div class="stack" inert={@busy}>
           <form class="form-row" phx-submit="search" phx-value-id={@item.id}>
             <label class="field" style="flex: 1">
               <span class="small muted">Title</span>
@@ -1063,17 +1321,21 @@ defmodule CinemaWeb.ConfigLive do
 
   attr :item, :map, required: true
   attr :file, :map, required: true
+  attr :busy, :boolean, default: false, doc: "its release is being tried again: no actions"
 
   defp file_row(assigns) do
     ~H"""
-    <div class="video">
-      <div :if={@file["status"] == "matched" and video_row?(@file)}>
+    <div class="video" aria-busy={@busy && "true"}>
+      <div :if={@file["status"] in ["matched", "conflict"] and video_row?(@file)}>
         <p>{@file["episode_label"] || @file["match"] || @file["path"]}</p>
         <p :if={@file["episode_label"] || @file["match"]} class="small muted video__path">
           {@file["path"]}
         </p>
+        <p :if={@file["embedded_title"]} class="small muted">
+          Title in the file: {@file["embedded_title"]}
+        </p>
       </div>
-      <div :if={@file["status"] != "matched" or not video_row?(@file)}>
+      <div :if={@file["status"] not in ["matched", "conflict"] or not video_row?(@file)}>
         <p class="video__path">{@file["path"]}</p>
         <p :if={@file["type"] == "subtitle"} class="small muted">
           Subtitle{if @file["language"], do: " · #{String.upcase(@file["language"])}"}
@@ -1084,9 +1346,15 @@ defmodule CinemaWeb.ConfigLive do
         </p>
         <p :if={@file["label"]} class="small muted">{@file["label"]}</p>
       </div>
-      <div class="stack">
+      <div class="stack" inert={@busy}>
         <p :if={@file["status"] == "matched"} class="video__end">
-          <span class="tag tag--muted">{if @file["extra"], do: "Extra", else: "Matched"}</span>
+          <span class="tag tag--muted">
+            {cond do
+              @file["extra"] -> "Extra"
+              @file["placement"] -> @file["placement"]
+              true -> "Matched"
+            end}
+          </span>
         </p>
         <p :if={@file["status"] == "matched" and @file["type"] == "subtitle"}>{@file["match"]}</p>
         <p :if={@file["status"] == "duplicate"}>{@file["match"]}</p>
@@ -1103,13 +1371,21 @@ defmodule CinemaWeb.ConfigLive do
             {e["path"]} <span class="muted">{e["label"]}</span>
           </p>
         </div>
+        <div :if={@file["conflicts"] not in [nil, []]} class="small">
+          <p :for={c <- @file["conflicts"]} class="video__path">
+            {c["path"]} <span class="muted">{meets_label(c)}</span>
+          </p>
+        </div>
         <.candidates
           :if={@file["status"] == "unmatched" and @file["candidates"] not in [nil, []]}
           item={@item}
           path={@file["path"]}
           candidates={@file["candidates"]}
         />
-        <div :if={edit?(@item, @file) or choose_video?(@file)} class="form-row">
+        <div
+          :if={edit?(@item, @file) or unmatch?(@item, @file) or choose_video?(@file)}
+          class="form-row"
+        >
           <button
             :if={edit?(@item, @file)}
             type="button"
@@ -1119,6 +1395,16 @@ defmodule CinemaWeb.ConfigLive do
             phx-value-path={@file["path"]}
           >
             Edit
+          </button>
+          <button
+            :if={unmatch?(@item, @file)}
+            type="button"
+            class="button"
+            phx-click="unmatch"
+            phx-value-id={@item.id}
+            phx-value-path={@file["path"]}
+          >
+            Unmatch
           </button>
           <button
             :if={choose_video?(@file)}
@@ -1233,12 +1519,63 @@ defmodule CinemaWeb.ConfigLive do
 
   defp video_row?(file), do: file["type"] in [nil, "video"]
 
-  # A video still to be settled whose title is known: its season can be
-  # changed (TV) or it can be marked as an extra.
+  # A matched video of a held release can be sent back to be matched by hand.
+  defp unmatch?(item, file),
+    do: video_row?(file) and file["status"] == "matched" and item.status in Item.held()
+
+  # A series whose show is known is searched again only for its videos
+  # without one (unmatched by hand); the show picked is used for just those.
+  defp series_search?(series), do: !series.tmdb_id or showless(series) != []
+
+  defp showless(series) do
+    for row <- series.loose ++ Enum.flat_map(series.seasons, & &1.rows),
+        row.file["status"] == "unmatched" and is_nil(row.file["tmdb_id"]),
+        do: row
+  end
+
+  defp series_show_files(%{tmdb_id: nil} = series), do: Attention.series_files(series)
+
+  defp series_show_files(series), do: series |> showless() |> by_item()
+
+  # The videos of a season that can be unmatched: its matched ones.
+  defp matched_rows(season),
+    do: Enum.filter(season.rows, &(video_row?(&1.file) and &1.file["status"] == "matched"))
+
+  defp unmatch_season_confirm(kind, season) do
+    title = season_title(kind, season.number, season.name)
+
+    if season.matched,
+      do: "Unmatch every video of #{title}?",
+      else: "Unmatch the matched videos of #{title}? The others stay as they are."
+  end
+
+  # Rows as `[{item, [path]}]`, by release.
+  defp by_item(rows) do
+    rows
+    |> Enum.group_by(& &1.item.id)
+    |> Enum.map(fn {_id, rows} -> {hd(rows).item, Enum.map(rows, & &1.file["path"])} end)
+  end
+
+  # A video of a held release whose title is known, matched or not: its
+  # season and episode can be changed (TV), it can join the other files of
+  # its episode (or movie) as a part or another version, or it can be
+  # marked as an extra.
   defp edit?(item, file),
     do:
       video_row?(file) and item.status in ["needs_match", "duplicate"] and
-        file["status"] in ["unmatched", "duplicate"] and file["tmdb_id"] != nil
+        file["status"] in ["matched", "unmatched", "duplicate", "conflict"] and
+        file["tmdb_id"] != nil
+
+  # "In the library · 1080p h264 · 2 parts"
+  defp meets_label(m),
+    do:
+      [
+        if(m["in"] == "library", do: "In the library", else: "In this release"),
+        m["label"],
+        m["parts"] > 1 && "#{m["parts"]} parts"
+      ]
+      |> Enum.reject(&(&1 in [nil, false, ""]))
+      |> Enum.join(" · ")
 
   defp choose_video?(file),
     do:
@@ -1362,28 +1699,53 @@ defmodule CinemaWeb.ConfigLive do
     ~H"""
     <.modal id="edit-modal" title="Edit" on_close="close_modal">
       <:subtitle>{@modal.file["path"]}</:subtitle>
-      <div class="modal__body">
-        <.modal_row :if={@modal.item.library.kind == "shows"} label="Season">
+      <form id="edit-form" class="modal__body" phx-change="edit_change" phx-submit="save_edit">
+        <.modal_row :if={@modal.show} label="Season">
           <p :if={@modal.seasons == []} class="muted">No seasons of this show are catalogued.</p>
-          <form :if={@modal.seasons != []} id="move-season-form" phx-change="move_season">
-            <input type="hidden" name="item_id" value={@modal.item.id} />
-            <input type="hidden" name="path" value={@modal.file["path"]} />
-            <select class="select select--inline" name="season" aria-label="Season">
-              <option
-                :for={s <- @modal.seasons}
-                value={s.season_number}
-                selected={s.season_number == Attention.season_of(@modal.file)}
-              >
-                {[
-                  season_title(@modal.show_kind, s.season_number, s.name),
-                  s.episode_count && "#{s.episode_count} #{plural(s.episode_count, "episode")}"
-                ]
-                |> Enum.reject(&(&1 in [nil, false]))
-                |> Enum.join(" · ")}
-              </option>
-            </select>
-          </form>
-          <p class="field__hint">The file keeps its episode number in the season you pick.</p>
+          <select
+            :if={@modal.seasons != []}
+            class="select select--inline"
+            name="season"
+            aria-label="Season"
+          >
+            <option
+              :for={s <- @modal.seasons}
+              value={s.season_number}
+              selected={s.season_number == @modal.season}
+            >
+              {[
+                season_title(@modal.show_kind, s.season_number, s.name),
+                s.episode_count && "#{s.episode_count} #{plural(s.episode_count, "episode")}"
+              ]
+              |> Enum.reject(&(&1 in [nil, false]))
+              |> Enum.join(" · ")}
+            </option>
+          </select>
+        </.modal_row>
+        <.modal_row :if={@modal.show} label="Episode">
+          <p :if={@modal.episodes == []} class="muted">TMDB lists no episodes in this season.</p>
+          <select
+            :if={@modal.episodes != []}
+            class="select select--inline"
+            name="episode"
+            aria-label="Episode"
+          >
+            <option :if={!@modal.number} value="" selected>Choose an episode…</option>
+            <option
+              :for={e <- @modal.episodes}
+              value={e.episode_number}
+              selected={e.episode_number == @modal.number}
+            >
+              {episode_option(e)}
+            </option>
+          </select>
+          <p :if={@modal.file["not_listed"] && !@modal.number} class="field__hint">
+            TMDB doesn't list the episode the file's name gives. Pick the one it is.
+          </p>
+          <.joins :if={@modal.meets != []} modal={@modal} what="episode" />
+        </.modal_row>
+        <.modal_row :if={!@modal.show and @modal.meets != []} label="Movie">
+          <.joins modal={@modal} what="movie" />
         </.modal_row>
         <.modal_row label="Extra">
           <button
@@ -1396,10 +1758,11 @@ defmodule CinemaWeb.ConfigLive do
             Mark as extra…
           </button>
         </.modal_row>
-      </div>
-      <div class="modal__actions">
-        <button type="button" class="link-button" phx-click="close_modal">Cancel</button>
-      </div>
+        <div class="modal__actions">
+          <button class="button button--primary" disabled={!edit_ready?(@modal)}>Save</button>
+          <button type="button" class="link-button" phx-click="close_modal">Cancel</button>
+        </div>
+      </form>
     </.modal>
     """
   end
@@ -1516,6 +1879,110 @@ defmodule CinemaWeb.ConfigLive do
     </.modal>
     """
   end
+
+  attr :modal, :map, required: true
+  attr :what, :string, required: true, doc: "episode or movie"
+
+  # Under the episode: the other files it already has, and how this one
+  # joins them.
+  defp joins(assigns) do
+    ~H"""
+    <div class="joins">
+      <p>{meets_note(@modal.meets, @what)}</p>
+      <p :for={m <- @modal.meets} class="small video__path">
+        {m["path"]} <span class="muted">{meets_label(m)}</span>
+      </p>
+      <p class="label joins__head">Add this file as</p>
+      <div class="joins__choices">
+        <label class="choice">
+          <input type="radio" name="as" value="part" checked={@modal.as == "part"} />
+          <span class="choice__name">A part of the same {@what}</span>
+          <span></span>
+        </label>
+        <div :if={@modal.as == "part"} class="choice__more">
+          <label :if={length(@modal.meets) > 1} class="field">
+            <span class="small muted">Part of</span>
+            <select class="select" name="of">
+              <option :for={m <- @modal.meets} value={m["ref"]} selected={m["ref"] == @modal.of}>
+                {Path.basename(m["path"])}
+              </option>
+            </select>
+          </label>
+          <label class="field">
+            <span class="small muted">Part</span>
+            <select class="select" name="part">
+              <option :for={n <- 1..(@modal.parts + 1)} value={n} selected={n == @modal.part}>
+                {n}
+              </option>
+            </select>
+          </label>
+          <p class="field__hint">
+            It will be included as part {@modal.part} of {@modal.parts + 1} of the same {@what}, played
+            one after another.
+          </p>
+        </div>
+        <label class="choice">
+          <input type="radio" name="as" value="quality" checked={@modal.as == "quality"} />
+          <span class="choice__name">Another quality</span>
+          <span class="small muted">{@modal.file["label"]}</span>
+        </label>
+        <label class="choice">
+          <input type="radio" name="as" value="alternate" checked={@modal.as == "alternate"} />
+          <span class="choice__name">An alternate version</span>
+          <span class="small muted">Another cut</span>
+        </label>
+        <div :if={@modal.as == "alternate"} class="choice__more">
+          <label class="field">
+            <span class="small muted">Name</span>
+            <input
+              class="input"
+              name="edition"
+              value={@modal.edition}
+              placeholder="Extended"
+              phx-debounce="300"
+              required
+            />
+          </label>
+          <p class="field__hint">
+            Shown in the version list; the other file stays the one that plays first.
+          </p>
+        </div>
+        <label :if={Enum.any?(@modal.meets, &(&1["in"] == "library"))} class="choice">
+          <input type="radio" name="as" value="replace" checked={@modal.as == "replace"} />
+          <span class="choice__name">Instead of the file in the library</span>
+          <span class="small muted">It goes to the trash</span>
+        </label>
+        <div :if={@modal.as == "replace"} class="choice__more">
+          <label :if={Enum.count(@modal.meets, &(&1["in"] == "library")) > 1} class="field">
+            <span class="small muted">Instead of</span>
+            <select class="select" name="of">
+              <option
+                :for={m <- @modal.meets}
+                :if={m["in"] == "library"}
+                value={m["ref"]}
+                selected={m["ref"] == @modal.of}
+              >
+                {Path.basename(m["path"])}
+              </option>
+            </select>
+          </label>
+          <p class="field__hint">Its subtitles follow this file.</p>
+        </div>
+      </div>
+    </div>
+    """
+  end
+
+  # "This episode already has a file:"
+  defp meets_note([_], what), do: "This #{what} already has a file:"
+  defp meets_note(meets, what), do: "This #{what} already has #{length(meets)} files:"
+
+  # "E05 · Pepper"
+  defp episode_option(e),
+    do:
+      ["E#{Cinema.Naming.pad(e.episode_number)}", e.name]
+      |> Enum.reject(&is_nil/1)
+      |> Enum.join(" · ")
 
   defp target_name(targets, n), do: Enum.find_value(targets, fn {t, name} -> t == n && name end)
 

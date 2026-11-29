@@ -4,8 +4,9 @@ defmodule CinemaWeb.ShowLive do
   the show, and every episode of every season (those without a file
   greyed out). `/shows/:id` opens the episode to watch next. An episode
   with several versions plays the best, or the one picked with
-  `?version=<id>`. `?extra=<id>` plays one of the show's extras instead
-  (without recording progress).
+  `?version=<id>`; one split over several files plays its parts one after
+  another. `?extra=<id>` plays one of the show's extras instead (without
+  recording progress).
   """
   use CinemaWeb, :live_view
 
@@ -33,6 +34,7 @@ defmodule CinemaWeb.ShowLive do
                subtitle_showing: nil,
                episode: nil,
                file: nil,
+               part: nil,
                extra: nil,
                playing: nil,
                matching: nil
@@ -146,21 +148,31 @@ defmodule CinemaWeb.ShowLive do
     do: Enum.find_value(extras, :error, &(to_string(&1.id) == id && {:ok, &1}))
 
   # Loads the episode's file, or one of the show's extras, into the player.
-  # The player loads the first itself; later ones are sent to it.
-  defp play(socket, extra, autoplay) do
+  # The player loads the first itself; later ones are sent to it. An
+  # episode in several parts starts at the part where it was left, or at
+  # `part` (an index).
+  defp play(socket, extra, autoplay, part \\ nil) do
     %{episode: episode, file: file, progress: progress} = socket.assigns
 
-    {playing, src, start, item} =
+    {playing, src, start, item, part} =
       case {extra, episode} do
         {nil, nil} ->
-          {:nothing, nil, 0.0, nil}
+          {:nothing, nil, 0.0, nil, nil}
 
         {nil, episode} ->
-          {{:episode, episode.id, file && file.id}, stream_src(file),
-           start_at(progress[episode.id]), "episode:#{episode.id}"}
+          part =
+            cond do
+              file == nil -> nil
+              part == nil -> part_at(file, start_at(progress[episode.id]))
+              true -> part_info(file, part, 0.0)
+            end
+
+          {{:episode, episode.id, file && file.id, part && part.index},
+           stream_src(part && part.file), (part && part.start) || 0.0, "episode:#{episode.id}",
+           part}
 
         {extra, _} ->
-          {{:extra, extra.id}, stream_src(extra), 0.0, nil}
+          {{:extra, extra.id}, stream_src(extra), 0.0, nil, nil}
       end
 
     previous = socket.assigns.playing
@@ -168,22 +180,26 @@ defmodule CinemaWeb.ShowLive do
     socket =
       if connected?(socket) and previous != nil and previous != playing,
         do:
-          push_event(socket, "player:load", %{
-            src: src,
-            start: start,
-            item: item,
-            poster: still(episode, socket.assigns.show),
-            autoplay: autoplay or extra != nil,
-            resume: same_episode?(previous, playing)
-          }),
+          push_event(
+            socket,
+            "player:load",
+            Map.merge(part_event(part), %{
+              src: src,
+              start: start,
+              item: item,
+              poster: still(episode, socket.assigns.show),
+              autoplay: autoplay or extra != nil,
+              resume: other_version?(previous, playing)
+            })
+          ),
         else: socket
 
-    assign(socket, extra: extra, playing: playing, src: src, start: start, item: item)
+    assign(socket, extra: extra, playing: playing, src: src, start: start, item: item, part: part)
   end
 
-  # Another version of the episode in the player.
-  defp same_episode?({:episode, id, _}, {:episode, id, _}), do: true
-  defp same_episode?(_previous, _playing), do: false
+  # Another version of the episode in the player (not its next part).
+  defp other_version?({:episode, id, a, _}, {:episode, id, b, _}), do: a != b
+  defp other_version?(_previous, _playing), do: false
 
   defp find(seasons, s, e) do
     Enum.find_value(seasons, fn season ->
@@ -240,6 +256,12 @@ defmodule CinemaWeb.ShowLive do
       _ -> {:noreply, socket}
     end
   end
+
+  # A part of the episode ended: the next one plays.
+  def handle_event("part_ended", _, %{assigns: %{part: %{last: false, index: i}}} = socket),
+    do: {:noreply, play(socket, nil, true, i + 1)}
+
+  def handle_event("part_ended", _, socket), do: {:noreply, socket}
 
   def handle_event("play_next", _, %{assigns: %{countdown: %{next: next}}} = socket) do
     socket = cancel_countdown(socket)
@@ -384,7 +406,7 @@ defmodule CinemaWeb.ShowLive do
         socket = assign(socket, episode: episode, file: file)
 
         case socket.assigns.playing do
-          {:episode, _, id} when id != file_id -> play(socket, nil, false)
+          {:episode, _, id, _} when id != file_id -> play(socket, nil, false)
           _ -> socket
         end
 
@@ -402,6 +424,7 @@ defmodule CinemaWeb.ShowLive do
         poster={still(@episode, @show)}
         start={@start}
         item={@item}
+        part={@part}
       >
         <:overlay>
           <div :if={@countdown} class="next" role="status">
@@ -421,7 +444,7 @@ defmodule CinemaWeb.ShowLive do
 
       <.subtitles_modal
         :if={@subtitling and (@extra || @file) != nil}
-        file={@extra || @file}
+        file={@extra || (@part && @part.file) || @file}
         title={subtitles_title(@extra, @episode, @file)}
         showing={@subtitle_showing}
       />
@@ -466,6 +489,7 @@ defmodule CinemaWeb.ShowLive do
         <div class="pane">
           <p class="label now__code">
             {code(@episode.season_number, episode_numbers(@episode, @file))}
+            <span :if={part_label(@part)} class="muted">· {part_label(@part)}</span>
           </p>
           <h2>{@episode.name}</h2>
           <p class="small muted">
@@ -496,9 +520,16 @@ defmodule CinemaWeb.ShowLive do
               phx-click="remove_file"
               phx-value-id={@file.id}
               data-confirm={
-                if length(Map.get(@versions, @episode.id, [])) > 1,
-                  do: "Move this version (#{version(@file)}) to the trash? The others stay.",
-                  else: "Move this episode's file to the trash?"
+                cond do
+                  length(Map.get(@versions, @episode.id, [])) > 1 ->
+                    "Move this version (#{version(@file)}) to the trash? The others stay."
+
+                  length(@file.parts) > 1 ->
+                    "Move this episode's #{length(@file.parts)} files to the trash?"
+
+                  true ->
+                    "Move this episode's file to the trash?"
+                end
               }
             >
               {if length(Map.get(@versions, @episode.id, [])) > 1,

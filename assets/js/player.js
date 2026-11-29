@@ -5,6 +5,12 @@
 // page every 10 s, on pause and at the end, and sends a last report with
 // sendBeacon when the tab goes away.
 //
+// A title split over several files plays one part at a time: `offset` is
+// the seconds before the part, `total` the whole title's duration, and
+// `last` whether it's the last part. Positions are reported in the whole
+// title; a part that isn't the last pushes `part_ended`, and the page loads
+// the next one.
+//
 // Subtitles: the page picks a track by name with `player:subtitles` (null
 // turns them off). A track the stream doesn't have (one just downloaded)
 // comes with a new stream, loaded where the video was. The hook tells the
@@ -53,7 +59,11 @@ export const Player = {
       if (!this.video.paused && Date.now() - this.lastReport >= REPORT_EVERY_MS) this.report(false)
     }
     this.onPause = () => { if (!this.video.ended) this.report(false) }
-    this.onEnded = () => this.report(true)
+    this.onEnded = () => {
+      if (this.part.last) return this.report(true)
+      this.report(false)
+      this.pushEvent("part_ended", {})
+    }
     this.onHide = () => this.beacon()
 
     this.video.addEventListener("timeupdate", this.onTime)
@@ -71,17 +81,24 @@ export const Player = {
 
     // `resume`: another version of the title in the player, which goes on
     // from where it is, playing if it was.
-    this.handleEvent("player:load", ({src, start, item, poster, autoplay, resume}) => {
+    this.handleEvent("player:load", ({src, start, item, poster, autoplay, resume, offset, total, last}) => {
       const here = resume && item === this.item ? this.position() : null
       const playing = here !== null && !this.video.paused
+      const part = {offset: offset || 0, total: total || null, last: last !== false}
       this.report(false)
       this.setPoster(poster)
-      this.load(src, here ? here.position : start, item, autoplay || playing)
-      backToTop()
+      // Another version goes on from the same moment of the title.
+      const from = here ? Math.max(here.position - part.offset, 0) : start
+      this.load(src, from, item, autoplay || playing, part)
+      if (!(part.offset > 0)) backToTop()
     })
 
-    const {src, start, item, autoplay} = this.el.dataset
-    this.load(src, parseFloat(start || "0"), item, autoplay === "true")
+    const {src, start, item, autoplay, offset, total, last} = this.el.dataset
+    this.load(src, parseFloat(start || "0"), item, autoplay === "true", {
+      offset: parseFloat(offset || "0"),
+      total: total ? parseFloat(total) : null,
+      last: last !== "false",
+    })
   },
 
   // The element is ignored by page updates, so a new title's cover (the
@@ -130,8 +147,9 @@ export const Player = {
     this.pushEvent("subtitles_showing", {label})
   },
 
-  load(src, start, item, autoplay) {
+  load(src, start, item, autoplay, part = this.part) {
     this.item = item
+    this.part = part || {offset: 0, total: null, last: true}
     this.wanted = undefined
     this.lastReport = Date.now()
     if (!src) {
@@ -152,7 +170,8 @@ export const Player = {
   position() {
     const {currentTime, duration} = this.video
     if (!this.item || !(currentTime > 0) || !Number.isFinite(duration)) return null
-    return {item: this.item, position: currentTime, duration}
+    const {offset, total} = this.part
+    return {item: this.item, position: offset + currentTime, duration: total || offset + duration}
   },
 
   report(ended) {
@@ -165,7 +184,8 @@ export const Player = {
   beacon() {
     const position = this.position()
     if (!position) return
-    const body = new Blob([JSON.stringify({...position, ended: this.video.ended})], {type: "application/json"})
+    const ended = this.video.ended && this.part.last
+    const body = new Blob([JSON.stringify({...position, ended})], {type: "application/json"})
     navigator.sendBeacon("/progress", body)
   },
 

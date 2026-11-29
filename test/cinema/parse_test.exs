@@ -22,6 +22,10 @@ defmodule Cinema.ParseTest do
     {"Some.Movie.2010.1080p/a7f9e2c1.mkv", title: "Some Movie", year: 2010},
     {"Some Movie (2010)/Some Movie CD1.avi", title: "Some Movie", year: 2010, part: 1},
     {"Some Movie (2010)/Some Movie - CD2.avi", part: 2},
+    {"Some.Movie.2010.part1.mkv", title: "Some Movie", year: 2010, part: 1},
+    # "Part 2" with a space is the title's, not a file's part.
+    {"Harry.Potter.and.the.Deathly.Hallows.Part.2.2011.mkv",
+     title: "Harry Potter and the Deathly Hallows Part 2", year: 2011, part: nil},
     {"Alien - 1979.mkv", title: "Alien", year: 1979, absolute: nil}
   ]
 
@@ -30,6 +34,8 @@ defmodule Cinema.ParseTest do
     {"Breaking Bad (2008)/Season 01/Breaking Bad (2008) - S01E02 - Cat's in the Bag.mkv",
      title: "Breaking Bad", year: 2008, season: 1, episodes: [2]},
     {"Show.S02E03E04.mkv", season: 2, episodes: [3, 4]},
+    {"Show.S02E03.pt2.mkv", season: 2, episodes: [3], part: 2},
+    {"Show - S02E03 - Pt.1 - Title.mkv", season: 2, episodes: [3], part: 1},
     {"Show.S02E03-E05.mkv", season: 2, episodes: [3, 4, 5]},
     {"Show - S02E03-04 - Title.mkv", season: 2, episodes: [3, 4]},
     {"Show 1x05 Title.avi", title: "Show", season: 1, episodes: [5]},

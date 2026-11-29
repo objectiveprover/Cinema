@@ -444,12 +444,107 @@ defmodule CinemaWeb.PlayerTest do
     end
   end
 
-  # Imports another version of something in the library, keeping both.
-  defp keep_both!(library, {path, _} = file) do
+  describe "parts" do
+    setup %{alien: alien, dark: dark} do
+      join!("TV Shows", {"Dark.S02E01.B.mkv", :hd}, %{"as" => "part"})
+      join!("Movies", {"Alien.1979.pt2.mkv", :hd}, %{"as" => "part"})
+      # Ten minutes each, so a position can be in either part.
+      Repo.update_all(Cinema.Catalog.MediaFile, set: [duration: 600.0])
+      %{alien: alien, dark: dark}
+    end
+
+    test "an episode in two parts plays them one after another, as one", %{conn: conn, dark: dark} do
+      e = Catalog.episode(dark.id, 2, 1)
+      [%{parts: [p1, p2]}] = Catalog.episode_versions(dark)[e.id]
+
+      {:ok, view, html} = live(conn, ~p"/shows/#{dark.id}/s/2/e/1")
+      assert html =~ "/stream/#{p1.id}/"
+      assert html =~ ~s(data-offset="0.0")
+      assert html =~ ~s(data-total="1200.0")
+      assert html =~ ~s(data-last="false")
+      assert has_element?(view, ".now__code", "Part 1 of 2")
+
+      # The player says where it is in the whole episode; the next part
+      # plays when one ends.
+      render_hook(view, "progress", %{
+        "item" => "episode:#{e.id}",
+        "position" => 599.0,
+        "duration" => 1200.0,
+        "ended" => false
+      })
+
+      render_hook(view, "part_ended", %{})
+
+      assert_push_event(view, "player:load", %{
+        src: "/stream/" <> src,
+        start: +0.0,
+        offset: 600.0,
+        total: 1200.0,
+        last: true,
+        autoplay: true,
+        resume: false
+      })
+
+      assert String.starts_with?(src, "#{p2.id}/")
+      assert has_element?(view, ".now__code", "Part 2 of 2")
+      refute Progress.get("episode", e.id).finished
+
+      # After the last part, the episode is watched.
+      render_hook(view, "progress", %{
+        "item" => "episode:#{e.id}",
+        "position" => 1200.0,
+        "duration" => 1200.0,
+        "ended" => true
+      })
+
+      assert Progress.get("episode", e.id).finished
+    end
+
+    test "it resumes in the part where it was left", %{conn: conn, dark: dark} do
+      e = Catalog.episode(dark.id, 2, 1)
+      [%{parts: [_p1, p2]}] = Catalog.episode_versions(dark)[e.id]
+      Progress.record("episode", e.id, 900.0, 1200.0)
+
+      {:ok, view, html} = live(conn, ~p"/shows/#{dark.id}/s/2/e/1")
+      assert html =~ "/stream/#{p2.id}/"
+      assert html =~ ~s(data-start="300.0")
+      assert html =~ ~s(data-offset="600.0")
+      assert has_element?(view, ".now__code", "Part 2 of 2")
+    end
+
+    test "a movie in two parts too, listed as one file", %{conn: conn, alien: alien} do
+      [%{parts: [p1, p2]}] = Catalog.movie_files(alien).versions
+      {:ok, view, html} = live(conn, ~p"/movies/#{alien.id}")
+      assert html =~ "/stream/#{p1.id}/"
+      assert has_element?(view, ".masthead__end", "Part 1 of 2")
+      assert has_element?(view, ".list", "Imported as Alien.1979.mkv, Alien.1979.pt2.mkv")
+
+      render_hook(view, "part_ended", %{})
+      assert_push_event(view, "player:load", %{src: "/stream/" <> src, offset: 600.0, last: true})
+      assert String.starts_with?(src, "#{p2.id}/")
+
+      # The last part ending is the end.
+      render_hook(view, "part_ended", %{})
+      refute_push_event(view, "player:load", %{})
+    end
+  end
+
+  # Imports another version of something in the library: another quality.
+  defp keep_both!(library, file), do: join!(library, file, %{"as" => "quality"})
+
+  # Imports another file of something in the library, joined as `choice` says.
+  defp join!(library, {path, _} = file, choice) do
     drop(library, [file])
     item = import!(library, path)
-    assert item.status == "duplicate"
-    {:ok, item} = Cinema.Import.decide(Cinema.Import.get!(item.id), "keep_both")
+    assert [%{"status" => "conflict", "tmdb_id" => tmdb_id}] = item.files
+
+    {:ok, item} =
+      Cinema.Import.choose(
+        Cinema.Import.get!(item.id),
+        path,
+        Map.put(choice, "tmdb_id", tmdb_id)
+      )
+
     assert %{status: "done"} = Cinema.Import.Run.run(item)
   end
 end

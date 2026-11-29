@@ -84,4 +84,25 @@ defmodule Cinema.CatalogTest do
              "Dark (2017) {tmdb-70523}/Season 01/Dark (2017) - S01E03 - Title 1x3.mkv"
            ]
   end
+
+  describe "versions" do
+    defp file(id, fields),
+      do: struct(MediaFile, Map.merge(%{id: id, path: "f#{id}.mkv", height: 1080}, fields))
+
+    test "a video's parts are one version, standing as its first part" do
+      files = [
+        file(3, %{part_group: 2, part_number: 2}),
+        file(2, %{part_group: 2, part_number: 1}),
+        file(5, %{height: 2160})
+      ]
+
+      assert [%{id: 5, parts: []}, %{id: 2, parts: [%{id: 2}, %{id: 3}]}] =
+               Catalog.group_versions(files)
+    end
+
+    test "an alternate cut comes after the versions without an edition" do
+      files = [file(1, %{height: 2160, edition: "Extended"}), file(2, %{height: 720})]
+      assert [%{id: 2}, %{id: 1}] = Catalog.group_versions(files)
+    end
+  end
 end

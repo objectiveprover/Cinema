@@ -9,6 +9,42 @@ defmodule Cinema.FS do
   into place and the source removed.
   """
 
+  @sample_bytes 4 * 1024 * 1024
+
+  @doc """
+  A hash of a file's size and three 4 MB samples (its start, middle and
+  end), as hex: equal for exact copies, and fast on any size. `nil` when the
+  file can't be read.
+  """
+  def sample_hash(path) do
+    with {:ok, %{size: size}} <- File.stat(path),
+         {:ok, io} <- File.open(path, [:read, :binary]) do
+      try do
+        offsets =
+          Enum.uniq([
+            0,
+            max(div(size, 2) - div(@sample_bytes, 2), 0),
+            max(size - @sample_bytes, 0)
+          ])
+
+        offsets
+        |> Enum.map(fn at ->
+          case :file.pread(io, at, @sample_bytes) do
+            {:ok, data} -> data
+            :eof -> ""
+          end
+        end)
+        |> then(&[Integer.to_string(size) | &1])
+        |> then(&:crypto.hash(:sha256, &1))
+        |> Base.encode16(case: :lower)
+      after
+        File.close(io)
+      end
+    else
+      _ -> nil
+    end
+  end
+
   @doc "Moves `from` to `to`, creating `to`'s folder. Never replaces a file."
   def move(from, to) do
     with :ok <- File.mkdir_p(Path.dirname(to)) do

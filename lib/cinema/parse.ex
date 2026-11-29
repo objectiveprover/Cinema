@@ -375,9 +375,11 @@ defmodule Cinema.Parse do
 
   defp specials_marker(_text, :file), do: nil
 
-  # CD1, Disc 2, Disk 1: parts of one movie (or of a pack, for folders)
+  # CD1, Disc 2, Disk 1, pt2, part1: parts of one movie or episode (or of
+  # a pack, for folders). "Part 2" with a space is left alone: it's often
+  # in a title ("Deathly Hallows Part 2").
   defp part_marker(text) do
-    case Regex.run(~r/\b(?:cd|disc|disk|dvd)\s?(\d{1,2})\b/i, text, return: :index) do
+    case Regex.run(~r/\b(?:(?:cd|disc|disk|dvd)\s?|pt\.?|part)(\d{1,2})\b/i, text, return: :index) do
       [whole, n] -> %{at: at(text, whole), part: int(text, n)}
       nil -> nil
     end

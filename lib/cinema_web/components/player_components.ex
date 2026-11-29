@@ -9,6 +9,11 @@ defmodule CinemaWeb.PlayerComponents do
   @doc """
   The `<video>`, which the `Player` hook drives (`phx-update="ignore"`, so
   page updates never touch it; a new title is loaded with `player:load`).
+
+  A video split over several files plays one part at a time: `part` is
+  `part_at/2`'s, so the player reports positions in the whole video, says
+  it ended only after the last part, and pushes `part_ended` after the
+  others.
   """
   attr :id, :string, default: "player"
   attr :src, :string, default: nil
@@ -16,6 +21,7 @@ defmodule CinemaWeb.PlayerComponents do
   attr :start, :float, default: 0.0
   attr :item, :string, default: nil
   attr :autoplay, :boolean, default: false
+  attr :part, :map, default: nil
   slot :overlay
 
   def player(assigns) do
@@ -34,6 +40,7 @@ defmodule CinemaWeb.PlayerComponents do
           data-start={@start}
           data-item={@item}
           data-autoplay={to_string(@autoplay)}
+          {part_data(@part)}
         ></video>
         {render_slot(@overlay)}
       </div>
@@ -86,7 +93,7 @@ defmodule CinemaWeb.PlayerComponents do
           value={file.id}
           selected={file.id == @current.id}
         >
-          {[version(file), audio(file.probe), size(file.size)]
+          {[version(file), parts_label(file), audio(file.probe), size(total_size(file))]
           |> Enum.reject(&(&1 in [nil, ""]))
           |> Enum.join(" · ")}
         </option>
@@ -95,6 +102,12 @@ defmodule CinemaWeb.PlayerComponents do
     """
   end
 
+  defp parts_label(%{parts: [_, _ | _] = parts}), do: "#{length(parts)} parts"
+  defp parts_label(_), do: nil
+
+  defp total_size(%{parts: [_ | _] = parts}), do: parts |> Enum.map(&(&1.size || 0)) |> Enum.sum()
+  defp total_size(file), do: file.size
+
   @doc "The stream URL of a file for a new playback session."
   def stream_src(nil), do: nil
   def stream_src(%{id: id}), do: "/stream/#{id}/#{Cinema.Stream.new_id()}/master.m3u8"
@@ -102,6 +115,84 @@ defmodule CinemaWeb.PlayerComponents do
   @doc "Where to start: where it was left, unless it was finished."
   def start_at(progress),
     do: if(Progress.in_progress?(progress), do: progress.position, else: 0.0)
+
+  defp part_data(nil), do: %{}
+
+  defp part_data(part),
+    do: %{
+      "data-offset" => seconds_attr(part.offset),
+      "data-total" => part.total && seconds_attr(part.total),
+      "data-last" => to_string(part.last)
+    }
+
+  # "1200.0", not "1.2e3".
+  defp seconds_attr(x), do: :erlang.float_to_binary(x * 1.0, [{:decimals, 3}, :compact])
+
+  @doc """
+  What `player:load` says about the part it loads (see `player/1`).
+  """
+  def part_event(nil), do: %{offset: 0.0, total: nil, last: true}
+  def part_event(part), do: Map.take(part, [:offset, :total, :last])
+
+  @doc """
+  The part of a version that plays from `position` (seconds into the whole
+  video): see `part_info/3`.
+  """
+  def part_at(version, position) do
+    parts = Cinema.Catalog.version_parts(version)
+    count = length(parts)
+
+    {index, offset} =
+      parts
+      |> Enum.with_index()
+      |> Enum.reduce_while({0, 0.0}, fn {part, i}, {_, offset} ->
+        d = part.duration
+
+        if i < count - 1 and is_number(d) and position >= offset + d,
+          do: {:cont, {i + 1, offset + d}},
+          else: {:halt, {i, offset}}
+      end)
+
+    part_info(version, index, max(position - offset, 0.0))
+  end
+
+  @doc """
+  Part `index` (from 0) of a version, played from `start` seconds into it:
+  `%{index, count, file, offset, start, total, last}`. `offset` is the
+  seconds before it and `total` the whole video's duration, for a video in
+  several parts (0.0 and nil for a whole file, whose duration the player
+  reads itself).
+  """
+  def part_info(version, index, start) do
+    parts = Cinema.Catalog.version_parts(version)
+    count = length(parts)
+    durations = Enum.map(parts, & &1.duration)
+
+    {offset, total} =
+      if count > 1 do
+        before = durations |> Enum.take(index) |> Enum.map(&(&1 || 0.0)) |> Enum.sum()
+        total = if Enum.all?(durations, &is_number/1), do: Enum.sum(durations) * 1.0
+        {before * 1.0, total}
+      else
+        {0.0, nil}
+      end
+
+    %{
+      index: index,
+      count: count,
+      file: Enum.at(parts, index),
+      offset: offset,
+      start: start * 1.0,
+      total: total,
+      last: index == count - 1
+    }
+  end
+
+  @doc "\"Part 1 of 2\" for a video in several parts, else nil."
+  def part_label(%{count: count, index: index}) when count > 1,
+    do: "Part #{index + 1} of #{count}"
+
+  def part_label(_), do: nil
 
   @doc """
   Records a position reported by the player (`item` is `movie:<id>` or

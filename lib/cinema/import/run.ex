@@ -14,8 +14,11 @@ defmodule Cinema.Import.Run do
      TMDB again, once per title, before giving up.
   4. Waits for the user if a subtitle's video can't be told (subtitles are
      never thrown away).
-  5. Looks for duplicates already in the library; if there are some, the
-     release waits for a decision (`duplicate`).
+  5. Looks for exact copies of library files; if there are some, the
+     release waits for a decision (`duplicate`). Any other video of an
+     episode (or movie) that already has a file, in the library or the
+     release, waits for the user to say how it joins it: as a part, another
+     version, or instead of it (`Cinema.Import.Conflicts`).
   6. Moves videos, subtitles and extras into the library, recording each
      file's original name, and sends everything else to the trash.
 
@@ -28,9 +31,9 @@ defmodule Cinema.Import.Run do
   require Logger
   import Ecto.Query
 
-  alias Cinema.{FS, Libraries, Naming, Parse, Probe, Repo}
-  alias Cinema.Catalog.{MediaFile, Movie, SeasonSource, Show, Store, SubtitleFile}
-  alias Cinema.Import.{Item, Kind, Release}
+  alias Cinema.{Catalog, FS, Libraries, Naming, Parse, Probe, Repo}
+  alias Cinema.Catalog.{Manage, MediaFile, Movie, SeasonSource, Show, Store, SubtitleFile}
+  alias Cinema.Import.{Conflicts, Item, Kind, Parts, Release}
 
   @doc "Runs the import of `item`; returns the updated item."
   def run(%Item{} = item) do
@@ -106,7 +109,7 @@ defmodule Cinema.Import.Run do
            {:ok, assigned} <- resolve_all(ctx, matched, titles),
            :ok <- subtitles_settled(ctx, assigned, ambiguous),
            {main, owned} = split_extras(assigned),
-           {:ok, plan} <- check_duplicates(ctx, main) do
+           {:ok, plan} <- check_existing(ctx, main) do
         apply_plan(ctx, parts, Map.merge(plan, %{owned: owned, subtitles: paired}), titles)
       end
 
@@ -147,6 +150,16 @@ defmodule Cinema.Import.Run do
   # A video marked as an extra belongs to the title chosen with it.
   defp match(_ctx, _video, %{"extra" => kind, "tmdb_id" => id} = manual) when is_binary(kind),
     do: {:ok, %{tmdb_id: id, extra: kind, title: manual["title"], season: manual["season"]}}
+
+  # A video unmatched by hand waits to be matched by hand. One that kept its
+  # show (and season) waits for its episode, once the others are resolved
+  # (see `resolve/4`), so they're shown with theirs; else for its title.
+  defp match(_ctx, _video, %{"unmatched" => true, "tmdb_id" => id} = manual)
+       when not is_nil(id),
+       do: {:ok, %{tmdb_id: id, season: manual["season"], unmatched_by_hand: true}}
+
+  defp match(_ctx, _video, %{"unmatched" => true}),
+    do: {:unmatched, %{reason: "Unmatched by hand. Pick its title.", candidates: []}}
 
   defp match(ctx, video, manual), do: ctx.kind.match(video, manual)
 
@@ -222,6 +235,9 @@ defmodule Cinema.Import.Run do
     end
   end
 
+  defp resolve(_ctx, _video, %{unmatched_by_hand: true}, _titles),
+    do: {:unmatched, "Unmatched by hand. Pick its episode."}
+
   defp resolve(_ctx, video, %{extra: kind} = m, titles) do
     title = Map.fetch!(titles, m.tmdb_id)
 
@@ -286,7 +302,9 @@ defmodule Cinema.Import.Run do
       "match" => describe(ctx, a),
       "extra" => a[:extra],
       "season" => a[:season],
-      "episode_label" => episode_label(a)
+      "episodes" => episode_numbers(a),
+      "episode_label" => episode_label(a),
+      "label" => describe_probe(video[:probe])
     })
   end
 
@@ -554,27 +572,37 @@ defmodule Cinema.Import.Run do
     end
   end
 
-  # ---- Duplicates -----------------------------------------------------------
+  # ---- Files the library or the release already has ---------------------------
 
-  defp check_duplicates(ctx, assigned) do
-    with_existing = Enum.map(assigned, fn {v, a} -> {v, a, ctx.kind.existing(a)} end)
-    duplicates? = Enum.any?(with_existing, fn {_, _, existing} -> existing != [] end)
+  # An exact copy of a library file is a duplicate: the release waits for a
+  # decision (replace it, keep both, or discard the release). Any other
+  # file for an episode (or movie) that already has one waits for the user
+  # to say how it joins it: as a part, another version, or instead of it
+  # (see `Cinema.Import.Conflicts`).
+  defp check_existing(ctx, assigned) do
+    entries =
+      assigned
+      |> Enum.sort_by(fn {v, _} -> v.rel end)
+      |> Enum.map(fn {v, a} ->
+        versions = library_versions(ctx, a)
+        %{video: v, a: a, versions: versions, copies: copies(ctx, v, versions)}
+      end)
+
+    duplicates? = Enum.any?(entries, &(&1.copies != []))
 
     case {duplicates?, ctx.item.decision} do
-      {false, _} ->
-        {:ok, %{assigned: assigned, label_versions?: false, replace: []}}
-
       {true, nil} ->
         infos =
-          Enum.map(with_existing, fn {v, a, existing} ->
+          Enum.map(entries, fn %{video: v, a: a, copies: copies} ->
             file_info(v, %{
-              "status" => if(existing == [], do: "matched", else: "duplicate"),
+              "status" => if(copies == [], do: "matched", else: "duplicate"),
               "tmdb_id" => title_of(a).tmdb_id,
               "match" => ctx.kind.describe(a),
               "season" => a[:season],
+              "episodes" => episode_numbers(a),
               "episode_label" => episode_label(a),
               "label" => describe_probe(v.probe),
-              "existing" => Enum.map(existing, &existing_info/1)
+              "existing" => copies |> Enum.flat_map(&parts_of/1) |> Enum.map(&existing_info/1)
             })
           end)
 
@@ -583,26 +611,166 @@ defmodule Cinema.Import.Run do
       {true, "discard"} ->
         {:discard, "Discarded; the release is in the trash."}
 
-      {true, "replace"} ->
-        {:ok,
-         %{
-           assigned: assigned,
-           label_versions?: false,
-           replace: for({v, _a, existing} <- with_existing, existing != [], do: {v.rel, existing})
-         }}
-
-      {true, "keep_both"} ->
-        {:ok, %{assigned: assigned, label_versions?: true, replace: []}}
+      {_, decision} ->
+        settle_existing(ctx, entries, if(duplicates?, do: decision))
     end
   end
 
-  defp existing_info(file),
-    do: %{
+  # The library's versions of what an assignment holds, each standing as
+  # its first part.
+  defp library_versions(ctx, a), do: a |> ctx.kind.existing() |> Catalog.complete_versions()
+
+  # The library versions that are exact copies of the video (one of their
+  # files is): same size, then the same sample hash.
+  defp copies(ctx, video, versions) do
+    same_size =
+      for version <- versions, f <- parts_of(version), f.size == video[:size], do: {version, f}
+
+    case same_size do
+      [] ->
+        []
+
+      found ->
+        hash = FS.sample_hash(video.abs)
+
+        found
+        |> Enum.filter(fn {_version, f} -> hash != nil and library_hash(ctx, f) == hash end)
+        |> Enum.map(&elem(&1, 0))
+        |> Enum.uniq_by(& &1.id)
+    end
+  end
+
+  # A library file's sample hash, computed (and kept) the first time it's needed.
+  defp library_hash(_ctx, %MediaFile{sample_hash: hash}) when is_binary(hash), do: hash
+
+  defp library_hash(ctx, file) do
+    hash = FS.sample_hash(Path.join(ctx.library_dir, file.path))
+
+    if hash,
+      do: Repo.update_all(from(f in MediaFile, where: f.id == ^file.id), set: [sample_hash: hash])
+
+    hash
+  end
+
+  defp parts_of(%MediaFile{parts: []} = file), do: [file]
+  defp parts_of(%MediaFile{parts: parts}), do: parts
+
+  # `decision` is about the exact copies: "replace" sends them to the trash,
+  # "keep_both" keeps the new file as another version.
+  defp settle_existing(ctx, entries, decision) do
+    replaced =
+      for e <- entries, decision == "replace", c <- e.copies, into: MapSet.new(), do: c.id
+
+    videos =
+      Enum.map(entries, fn %{video: v, a: a, versions: versions, copies: copies} ->
+        choice = Map.get(ctx.item.manual, v.rel, %{})
+
+        choice =
+          if decision == "keep_both" and copies != [] and choice["as"] == nil,
+            do: Map.put(choice, "as", "quality"),
+            else: choice
+
+        %{
+          ref: "video:" <> v.rel,
+          keys: keys(a),
+          part: v.guess.part,
+          choice: choice,
+          library: for(f <- versions, f.id not in replaced, do: "file:#{f.id}")
+        }
+      end)
+
+    placements = Conflicts.settle(videos)
+    versions = for e <- entries, f <- e.versions, into: %{}, do: {"file:#{f.id}", f}
+
+    if Enum.any?(placements, &match?({_, {:conflict, _}}, &1)) do
+      infos =
+        Enum.map(entries, fn %{video: v, a: a} ->
+          case placements["video:" <> v.rel] do
+            {:conflict, refs} ->
+              file_info(v, %{
+                "status" => "conflict",
+                "tmdb_id" => title_of(a).tmdb_id,
+                "match" => ctx.kind.describe(a),
+                "season" => a[:season],
+                "episodes" => episode_numbers(a),
+                "episode_label" => episode_label(a),
+                "label" => describe_probe(v.probe),
+                "reason" => "#{ctx.kind.describe(a)} already has another file.",
+                "conflicts" => Enum.map(refs, &conflict_info(&1, versions, entries))
+              })
+
+            placement ->
+              ctx |> matched_info(v, a) |> Map.put("placement", placement_label(placement))
+          end
+        end)
+
+      {:hold, "needs_match", infos, "Some videos need a choice."}
+    else
+      replace =
+        for %{video: v, versions: vs} <- entries,
+            targets =
+              Enum.filter(vs, fn f ->
+                f.id in replaced or placements["video:" <> v.rel] == {:replace, "file:#{f.id}"}
+              end),
+            targets != [],
+            do: {v.rel, Enum.flat_map(targets, &parts_of/1)}
+
+      {:ok,
+       %{
+         assigned: Enum.map(entries, &{&1.video, &1.a}),
+         placements: placements,
+         versions: versions,
+         replace: replace
+       }}
+    end
+  end
+
+  # What an assignment holds, to tell which videos meet.
+  defp keys(%{episodes: episodes}), do: Enum.map(episodes, &{:episode, &1.id})
+  defp keys(%{movie: movie}), do: [{:movie, movie.id}]
+
+  defp episode_numbers(%{episodes: episodes}), do: Enum.map(episodes, & &1.episode_number)
+  defp episode_numbers(_a), do: nil
+
+  defp conflict_info("file:" <> _ = ref, versions, _entries) do
+    file = Map.fetch!(versions, ref)
+
+    %{
+      "ref" => ref,
+      "in" => "library",
       "path" => file.path,
-      "size" => file.size,
-      "label" =>
-        [file.version_label, file.video_codec] |> Enum.reject(&is_nil/1) |> Enum.join(" ")
+      "label" => existing_info(file)["label"],
+      "parts" => length(parts_of(file))
     }
+  end
+
+  defp conflict_info("video:" <> rel = ref, _versions, entries) do
+    v = Enum.find_value(entries, fn e -> e.video.rel == rel && e.video end)
+
+    %{
+      "ref" => ref,
+      "in" => "release",
+      "path" => rel,
+      "label" => describe_probe(v.probe),
+      "parts" => 1
+    }
+  end
+
+  defp placement_label({:part, _root, _}), do: "Part"
+  defp placement_label(:quality), do: "Another quality"
+  defp placement_label({:alternate, name}), do: "Alternate · #{name}"
+  defp placement_label({:replace, _}), do: "Replaces the old file"
+  defp placement_label(_), do: nil
+
+  defp existing_info(file),
+    do: %{"path" => file.path, "size" => file.size, "label" => file_label(file)}
+
+  @doc "How a library file is told from the others: `Extended 1080p hevc`."
+  def file_label(file),
+    do:
+      [file.edition, file.version_label, file.video_codec]
+      |> Enum.reject(&is_nil/1)
+      |> Enum.join(" ")
 
   defp describe_probe(%{video: %{codec: codec} = video}),
     do: "#{Probe.resolution_label(video)} #{codec}"
@@ -653,44 +821,147 @@ defmodule Cinema.Import.Run do
   defp trash_label(ctx), do: ctx.library.name
 
   defp place_videos(ctx, plan, paired) do
-    Enum.reduce_while(plan.assigned, {:ok, [], MapSet.new()}, fn {video, a},
-                                                                 {:ok, placed, taken} ->
-      ext = String.downcase(Path.extname(video.rel))
+    numbers = part_numbers(plan)
 
-      label =
-        if plan.label_versions?, do: Probe.resolution_label(video.probe && video.probe.video)
+    with :ok <- renumber_library_parts(plan, numbers) do
+      plan.assigned
+      |> Enum.reduce_while({:ok, [], MapSet.new()}, fn {video, a}, {:ok, placed, taken} ->
+        how = placing(plan, numbers, video)
+        ext = String.downcase(Path.extname(video.rel))
+        a = Map.put(a, :part, how.part)
 
-      dest =
-        unique(ctx, taken, fn n ->
-          ctx.kind.destination(a, ext, label: version_label(label, video, n))
-        end)
+        dest =
+          unique(ctx, taken, fn n ->
+            ctx.kind.destination(a, ext,
+              label: version_label(how.label, video, n),
+              part: how.part
+            )
+          end)
 
-      with :ok <- move(video.abs, Path.join(ctx.library_dir, dest)) do
-        {fields, episodes} = ctx.kind.file_fields(a)
+        with :ok <- move(video.abs, Path.join(ctx.library_dir, dest)) do
+          {fields, episodes} = ctx.kind.file_fields(a)
 
-        file =
-          insert_file(
-            ctx,
-            video,
-            dest,
-            Map.put(fields, :version_label, label || resolution(video)),
-            episodes
-          )
+          fields =
+            Map.merge(fields, %{
+              version_label: resolution(video),
+              edition: how.edition,
+              part_number: how.part,
+              part_group: how.group,
+              sample_hash: FS.sample_hash(Path.join(ctx.library_dir, dest))
+            })
 
-        taken =
-          place_subtitles(
-            ctx,
-            file,
-            dest,
-            subtitles_for(paired, video.rel),
-            MapSet.put(taken, dest)
-          )
+          file = insert_file(ctx, video, dest, fields, episodes)
 
-        extract_subtitles(file)
-        {:cont, {:ok, [file | placed], taken}}
-      else
-        error -> {:halt, error}
+          taken =
+            place_subtitles(
+              ctx,
+              file,
+              dest,
+              subtitles_for(paired, video.rel),
+              MapSet.put(taken, dest)
+            )
+
+          extract_subtitles(file)
+          {:cont, {:ok, [{video, file} | placed], taken}}
+        else
+          error -> {:halt, error}
+        end
+      end)
+      |> case do
+        {:ok, placed, taken} ->
+          group_release_parts(plan, placed)
+          {:ok, Enum.map(placed, &elem(&1, 1)), taken}
+
+        error ->
+          error
       end
+    end
+  end
+
+  # How one video goes in: its label (a version's), edition, part and part
+  # group (nil until its first part is in, for a video of the release).
+  defp placing(plan, numbers, video) do
+    case plan.placements["video:" <> video.rel] do
+      {:part, root, _} ->
+        lead = plan.versions[root]
+
+        %{
+          label: lead && lead.edition,
+          edition: lead && lead.edition,
+          part: numbers["video:" <> video.rel],
+          group: lead && (lead.part_group || lead.id)
+        }
+
+      :quality ->
+        %{label: resolution(video) || "version", edition: nil, part: nil, group: nil}
+
+      {:alternate, name} ->
+        %{label: name, edition: name, part: nil, group: nil}
+
+      _ ->
+        %{label: nil, edition: nil, part: nil, group: nil}
+    end
+  end
+
+  # The number of every part, by ref: the library's parts of a video, then
+  # the release's, each at the place asked for (`Cinema.Import.Parts`).
+  defp part_numbers(plan) do
+    plan.placements
+    |> Enum.flat_map(fn
+      {ref, {:part, root, wanted}} -> [{root, %{ref: ref, wanted: wanted}}]
+      _ -> []
+    end)
+    |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+    |> Enum.flat_map(fn {root, release} ->
+      library =
+        case plan.versions[root] do
+          nil -> []
+          lead -> for f <- parts_of(lead), do: %{ref: "file:#{f.id}", wanted: nil}
+        end
+
+      release = Enum.sort_by(release, & &1.ref)
+      Parts.order(library ++ release) |> Map.to_list()
+    end)
+    |> Map.new()
+  end
+
+  # A library video gaining parts: its files take their new numbers (and
+  # names) first, the last ones first so no name is in the way.
+  defp renumber_library_parts(plan, numbers) do
+    plan.versions
+    |> Map.values()
+    |> Enum.flat_map(fn lead ->
+      for f <- parts_of(lead),
+          n = numbers["file:#{f.id}"],
+          n != nil and n != f.part_number,
+          do: {f, n, lead.part_group || lead.id}
+    end)
+    |> Enum.sort_by(fn {_f, n, _group} -> -n end)
+    |> Enum.reduce_while(:ok, fn {file, n, group}, :ok ->
+      case Manage.renumber_part(file, n, group) do
+        {:ok, _} -> {:cont, :ok}
+        {:error, message} -> {:halt, {:error, message}}
+      end
+    end)
+  end
+
+  # Parts of a video that's new with the release share the id of its first
+  # part as their group.
+  defp group_release_parts(plan, placed) do
+    by_ref = Map.new(placed, fn {video, file} -> {"video:" <> video.rel, file} end)
+
+    plan.placements
+    |> Enum.flat_map(fn
+      {ref, {:part, "video:" <> _ = root, _}} -> [{root, ref}]
+      _ -> []
+    end)
+    |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+    |> Enum.each(fn {_root, refs} ->
+      ids = refs |> Enum.map(&by_ref[&1]) |> Enum.reject(&is_nil/1) |> Enum.map(& &1.id)
+      group = Enum.min(ids, fn -> nil end)
+
+      if group,
+        do: Repo.update_all(from(f in MediaFile, where: f.id in ^ids), set: [part_group: group])
     end)
   end
 

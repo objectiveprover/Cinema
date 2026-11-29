@@ -36,6 +36,7 @@ defmodule CinemaWeb.MovieLive do
            subtitling: false,
            subtitle_showing: nil,
            file: nil,
+           part: nil,
            extra: nil,
            playing: nil
          )
@@ -75,7 +76,7 @@ defmodule CinemaWeb.MovieLive do
   end
 
   # The version in the player was removed: the best one left plays instead.
-  defp follow_version(%{assigns: %{playing: {:movie, id}, file: file}} = socket)
+  defp follow_version(%{assigns: %{playing: {:movie, id, _}, file: file}} = socket)
        when id != nil and (file == nil or file.id != id),
        do: play(socket, nil)
 
@@ -107,18 +108,27 @@ defmodule CinemaWeb.MovieLive do
 
   # Loads the movie (the version picked) or one of its extras into the
   # player. The player loads the first itself; later ones are sent to it.
-  # Another version of the movie goes on from where the player is.
-  defp play(socket, extra) do
-    {playing, src, start, item} =
+  # Another version of the movie goes on from where the player is. A movie
+  # in several parts starts at the part where it was left, or at `part`
+  # (an index).
+  defp play(socket, extra, autoplay \\ false, part \\ nil) do
+    {playing, src, start, item, part} =
       case extra do
         nil ->
           file = socket.assigns.file
 
-          {{:movie, file && file.id}, stream_src(file), start_at(socket.assigns.progress),
-           "movie:#{socket.assigns.movie.id}"}
+          part =
+            cond do
+              file == nil -> nil
+              part == nil -> part_at(file, start_at(socket.assigns.progress))
+              true -> part_info(file, part, 0.0)
+            end
+
+          {{:movie, file && file.id, part && part.index}, stream_src(part && part.file),
+           (part && part.start) || 0.0, "movie:#{socket.assigns.movie.id}", part}
 
         extra ->
-          {{:extra, extra.id}, stream_src(extra), 0.0, nil}
+          {{:extra, extra.id}, stream_src(extra), 0.0, nil, nil}
       end
 
     previous = socket.assigns.playing
@@ -126,18 +136,26 @@ defmodule CinemaWeb.MovieLive do
     socket =
       if connected?(socket) and previous != nil and previous != playing,
         do:
-          push_event(socket, "player:load", %{
-            src: src,
-            start: start,
-            item: item,
-            poster: image(socket.assigns.movie.backdrop_path, "w1280"),
-            autoplay: extra != nil,
-            resume: match?({:movie, _}, previous) and match?({:movie, _}, playing)
-          }),
+          push_event(
+            socket,
+            "player:load",
+            Map.merge(part_event(part), %{
+              src: src,
+              start: start,
+              item: item,
+              poster: image(socket.assigns.movie.backdrop_path, "w1280"),
+              autoplay: autoplay or extra != nil,
+              resume: other_version?(previous, playing)
+            })
+          ),
         else: socket
 
-    assign(socket, extra: extra, playing: playing, src: src, start: start, item: item)
+    assign(socket, extra: extra, playing: playing, src: src, start: start, item: item, part: part)
   end
+
+  # Another version of the movie in the player (not its next part).
+  defp other_version?({:movie, a, _}, {:movie, b, _}), do: a != b
+  defp other_version?(_previous, _playing), do: false
 
   @impl true
   def handle_info(message, socket) when message in [:library_changed, :progress_changed],
@@ -170,6 +188,12 @@ defmodule CinemaWeb.MovieLive do
     record(params)
     {:noreply, socket}
   end
+
+  # A part of the movie ended: the next one plays.
+  def handle_event("part_ended", _, %{assigns: %{part: %{last: false, index: i}}} = socket),
+    do: {:noreply, play(socket, nil, true, i + 1)}
+
+  def handle_event("part_ended", _, socket), do: {:noreply, socket}
 
   def handle_event("fix", _, socket), do: {:noreply, update(socket, :fixing, &(!&1))}
   def handle_event("subtitles", _, socket), do: {:noreply, assign(socket, :subtitling, true)}
@@ -232,6 +256,7 @@ defmodule CinemaWeb.MovieLive do
         poster={image(@movie.backdrop_path, "w1280")}
         start={@start}
         item={@item}
+        part={@part}
       />
 
       <div class="masthead">
@@ -240,6 +265,7 @@ defmodule CinemaWeb.MovieLive do
           <span :if={@movie.year} class="masthead__year">{@movie.year}</span>
           <span :if={@movie.runtime}>{runtime(@movie.runtime)}</span>
           <span :if={@movie.certification not in [nil, ""]}>{@movie.certification}</span>
+          <span :if={!@extra and part_label(@part)}>{part_label(@part)}</span>
         </p>
       </div>
 
@@ -325,7 +351,7 @@ defmodule CinemaWeb.MovieLive do
 
       <.subtitles_modal
         :if={@subtitling and (@extra || @file) != nil}
-        file={@extra || @file}
+        file={@extra || (@part && @part.file) || @file}
         title={if @extra, do: @extra.title, else: @movie.title}
         showing={@subtitle_showing}
       />
@@ -379,7 +405,7 @@ defmodule CinemaWeb.MovieLive do
         <h2 class="section__head">Files</h2>
         <ul class="list">
           <li :for={file <- @files.versions}>
-            <span class="small muted">{file.version_label}</span>
+            <span class="small muted">{file.edition || file.version_label}</span>
             <span class="small">
               <.version_link
                 file={file}
@@ -387,9 +413,13 @@ defmodule CinemaWeb.MovieLive do
                 tag={length(@files.versions) > 1}
                 to={~p"/movies/#{@movie.id}?version=#{file.id}"}
               /><br />
-              <span class="muted">Imported as {file.original_name}</span>
+              <span class="muted">
+                Imported as {Enum.map_join(Catalog.version_parts(file), ", ", & &1.original_name)}
+              </span>
             </span>
-            <span class="small muted num">{size(file.size)}</span>
+            <span class="small muted num">
+              {Catalog.version_parts(file) |> Enum.map(&(&1.size || 0)) |> Enum.sum() |> size()}
+            </span>
             <span class="end">
               <button
                 :if={length(@files.versions) > 1}

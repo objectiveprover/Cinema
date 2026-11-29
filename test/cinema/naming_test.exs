@@ -27,6 +27,12 @@ defmodule Cinema.NamingTest do
     assert Naming.episode_file("Dark", 2017, 1, [{1, "Secrets"}], ".mkv") ==
              "Dark (2017) - S01E01 - Secrets.mkv"
 
+    assert Naming.episode_file("Dark", 2017, 1, [{1, "Secrets"}], ".mkv", part: 2) ==
+             "Dark (2017) - S01E01 - Secrets - part2.mkv"
+
+    assert Naming.episode_file("Dark", 2017, 1, [{1, nil}], ".mkv", label: "Uncut", part: 1) ==
+             "Dark (2017) - S01E01 - Uncut - part1.mkv"
+
     assert Naming.episode_file("Dark", 2017, 1, [{2, "A"}, {3, "B"}], ".mkv") ==
              "Dark (2017) - S01E02-E03 - A & B.mkv"
 

@@ -103,7 +103,10 @@ defmodule Cinema.Import.Movies do
     do:
       Path.join(
         m.dir_path,
-        Naming.movie_file(m.title, m.year, ext, label: opts[:label], part: part)
+        Naming.movie_file(m.title, m.year, ext,
+          label: opts[:label],
+          part: Keyword.get(opts, :part, part)
+        )
       )
 
   @impl true

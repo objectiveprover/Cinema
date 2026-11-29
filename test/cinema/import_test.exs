@@ -1,7 +1,7 @@
 defmodule Cinema.ImportTest do
   use Cinema.DataCase
 
-  alias Cinema.{Import, Libraries}
+  alias Cinema.{Catalog, Import, Libraries}
   alias Cinema.Catalog.{MediaFile, Movie, Show, SubtitleFile}
   alias Cinema.Import.{Item, Run}
 
@@ -21,6 +21,18 @@ defmodule Cinema.ImportTest do
   @srt "1\n00:00:01,000 --> 00:00:02,000\nHi\n"
 
   defp file_row(item, path), do: Enum.find(item.files, &(&1["path"] == path))
+
+  # A release put in the queue, not run yet.
+  defp enqueued(library_name, release) do
+    library = library(library_name)
+    inbox = Libraries.inbox(library)
+    files = Cinema.Import.Release.files(Path.join(inbox, release), inbox)
+
+    {:ok, item} =
+      Import.enqueue_release(library, release, Cinema.Import.Release.fingerprint(files))
+
+    item
+  end
 
   defp tmdb_requests do
     receive do
@@ -606,6 +618,87 @@ defmodule Cinema.ImportTest do
       assert library_files("Movies") == ["Heat (1972) {tmdb-11111}/Heat (1972).mkv"]
     end
 
+    test "a video unmatched by hand waits for its title, even with a {tmdb-N} tag" do
+      drop("Movies", [{"whatever {tmdb-348}.mkv", :video}])
+      item = enqueued("Movies", "whatever {tmdb-348}.mkv")
+      _ = tmdb_requests()
+
+      {:ok, item} = Import.unmatch(item, ["whatever {tmdb-348}.mkv"])
+      item = Run.run(item)
+
+      assert item.status == "needs_match"
+      assert [%{"status" => "unmatched", "reason" => reason} = file] = item.files
+      assert reason == "Unmatched by hand. Pick its title."
+      refute file["tmdb_id"]
+      assert tmdb_requests() == []
+
+      # Trying again keeps it unmatched; picking its title imports it.
+      {:ok, item} = Import.retry(Import.get!(item.id))
+      assert %{status: "needs_match"} = Run.run(item)
+
+      {:ok, item} =
+        Import.choose(Import.get!(item.id), "whatever {tmdb-348}.mkv", %{"tmdb_id" => 949})
+
+      assert item.manual == %{"whatever {tmdb-348}.mkv" => %{"tmdb_id" => 949}}
+      assert %{status: "done"} = Run.run(item)
+      assert library_files("Movies") == ["Heat (1995) {tmdb-949}/Heat (1995).mkv"]
+    end
+
+    test "an episode unmatched by hand keeps its show and season; its episode is picked again" do
+      drop("TV Shows", [
+        {"Dark.S01/Dark.S01E01.mkv", :video},
+        {"Dark.S01/Dark.S01E02.mkv", :video},
+        {"Dark.S01/Dark.S01E09.mkv", :video}
+      ])
+
+      # E09 isn't listed, so the release is held with the others matched.
+      item = import!("TV Shows", "Dark.S01")
+      assert item.status == "needs_match"
+      assert %{"status" => "matched"} = file_row(item, "Dark.S01/Dark.S01E02.mkv")
+
+      {:ok, item} = Import.unmatch(Import.get!(item.id), ["Dark.S01/Dark.S01E02.mkv"])
+      item = Run.run(item)
+
+      assert item.status == "needs_match"
+
+      # The others are shown with their episodes, not their file names.
+      assert %{"status" => "matched", "episode_label" => "S01E01 · Title 1x1"} =
+               file_row(item, "Dark.S01/Dark.S01E01.mkv")
+
+      assert %{
+               "status" => "unmatched",
+               "tmdb_id" => 70_523,
+               "season" => 1,
+               "reason" => "Unmatched by hand. Pick its episode."
+             } = file_row(item, "Dark.S01/Dark.S01E02.mkv")
+
+      {:ok, item} =
+        Import.choose(Import.get!(item.id), "Dark.S01/Dark.S01E02.mkv", %{
+          "tmdb_id" => "70523",
+          "season" => "1",
+          "episodes" => "2"
+        })
+
+      # Matched again while E09 still waits, it takes its episode's title.
+      item = Run.run(item)
+      assert item.status == "needs_match"
+
+      assert %{"status" => "matched", "episode_label" => "S01E02 · Episode 2"} =
+               file_row(item, "Dark.S01/Dark.S01E02.mkv")
+
+      item = Import.get!(item.id)
+
+      {:ok, item} =
+        Import.choose(item, "Dark.S01/Dark.S01E09.mkv", %{
+          "tmdb_id" => "70523",
+          "season" => "1",
+          "episodes" => "3"
+        })
+
+      assert %{status: "done"} = Run.run(item)
+      assert length(library_files("TV Shows")) == 3
+    end
+
     test "a {tmdb-N} tag is used without searching" do
       drop("Movies", [{"whatever {tmdb-348}.mkv", :video}])
       assert %{status: "done"} = import!("Movies", "whatever {tmdb-348}.mkv")
@@ -705,12 +798,12 @@ defmodule Cinema.ImportTest do
     end
   end
 
-  describe "duplicates" do
+  describe "an exact copy of a library file" do
     setup do
       drop("Movies", [{"Heat.1995.mkv", :video}])
       %{status: "done"} = import!("Movies", "Heat.1995.mkv")
-      drop("Movies", [{"Heat.1995.2160p/Heat.1995.2160p.mkv", :hd}])
-      item = import!("Movies", "Heat.1995.2160p")
+      drop("Movies", [{"Heat.1995.Copy/Heat.1995.mkv", :video}])
+      item = import!("Movies", "Heat.1995.Copy")
       assert item.status == "duplicate"
       assert [%{"status" => "duplicate", "existing" => [_]}] = item.files
       %{item: Import.get!(item.id)}
@@ -721,7 +814,7 @@ defmodule Cinema.ImportTest do
       assert %{status: "done"} = Run.run(item)
 
       assert library_files("Movies") == [
-               "Heat (1995) {tmdb-949}/Heat (1995) - 1080p.mkv",
+               "Heat (1995) {tmdb-949}/Heat (1995) - SD.mkv",
                "Heat (1995) {tmdb-949}/Heat (1995).mkv"
              ]
     end
@@ -731,40 +824,227 @@ defmodule Cinema.ImportTest do
       assert %{status: "done"} = Run.run(item)
       assert library_files("Movies") == ["Heat (1995) {tmdb-949}/Heat (1995).mkv"]
       assert trash_files() == ["Heat (1995).mkv"]
-      assert [%{width: 1920}] = Repo.all(from f in MediaFile, where: f.role == "movie")
-    end
 
-    test "replace: the old file's subtitles follow the new one" do
-      drop("Movies", [
-        {"Alien (1979)/Alien.1979.mkv", :video},
-        {"Alien (1979)/Alien.1979.en.srt", @srt}
-      ])
-
-      %{status: "done"} = import!("Movies", "Alien (1979)")
-      drop("Movies", [{"Alien.1979.2160p.mkv", :hd}])
-      item = import!("Movies", "Alien.1979.2160p.mkv")
-      {:ok, item} = Import.decide(Import.get!(item.id), "replace")
-      assert %{status: "done"} = Run.run(item)
-
-      assert library_files("Movies") |> Enum.filter(&String.starts_with?(&1, "Alien")) == [
-               "Alien (1979) {tmdb-348}/Alien (1979).en.srt",
-               "Alien (1979) {tmdb-348}/Alien (1979).mkv"
-             ]
-
-      new = Repo.get_by!(MediaFile, role: "movie", width: 1920)
-
-      assert [%{language: "en", original_name: "Alien.1979.en.srt"}] =
-               Repo.all(from s in SubtitleFile, where: s.file_id == ^new.id)
-
-      refute Enum.any?(trash_files(), &String.ends_with?(&1, ".srt"))
+      assert [%{original_path: "Inbox/Movies/Heat.1995.Copy/Heat.1995.mkv"}] =
+               Repo.all(from f in MediaFile, where: f.role == "movie")
     end
 
     test "discard: the new release goes to the trash", %{item: item} do
       {:ok, item} = Import.decide(item, "discard")
       assert %{status: "discarded"} = Run.run(item)
-      assert trash_files() == ["Heat.1995.2160p.mkv"]
-      assert [%{width: 320}] = Repo.all(from f in MediaFile, where: f.role == "movie")
+      assert trash_files() == ["Heat.1995.mkv"]
+      assert [_] = Repo.all(from f in MediaFile, where: f.role == "movie")
     end
+  end
+
+  describe "another file of a movie the library has" do
+    setup do
+      drop("Movies", [{"Heat.1995.mkv", :video}])
+      %{status: "done"} = import!("Movies", "Heat.1995.mkv")
+      drop("Movies", [{"Heat.1995.2160p/Heat.1995.2160p.mkv", :hd}])
+      item = import!("Movies", "Heat.1995.2160p")
+      assert item.status == "needs_match"
+      old = Repo.get_by!(MediaFile, role: "movie")
+
+      assert [
+               %{
+                 "status" => "conflict",
+                 "reason" => "Heat (1995) already has another file.",
+                 "conflicts" => [%{"ref" => ref, "in" => "library", "parts" => 1}]
+               }
+             ] = item.files
+
+      assert ref == "file:#{old.id}"
+      %{item: Import.get!(item.id), old: old}
+    end
+
+    test "is another quality, labelled by its resolution", %{item: item} do
+      {:ok, item} = choose(item, "Heat.1995.2160p/Heat.1995.2160p.mkv", %{"as" => "quality"})
+      assert %{status: "done"} = Run.run(item)
+
+      assert library_files("Movies") == [
+               "Heat (1995) {tmdb-949}/Heat (1995) - 1080p.mkv",
+               "Heat (1995) {tmdb-949}/Heat (1995).mkv"
+             ]
+    end
+
+    test "is an alternate version, named", %{item: item} do
+      {:ok, item} =
+        choose(item, "Heat.1995.2160p/Heat.1995.2160p.mkv", %{
+          "as" => "alternate",
+          "edition" => "Director's Cut"
+        })
+
+      assert %{status: "done"} = Run.run(item)
+
+      assert library_files("Movies") == [
+               "Heat (1995) {tmdb-949}/Heat (1995) - Director's Cut.mkv",
+               "Heat (1995) {tmdb-949}/Heat (1995).mkv"
+             ]
+
+      assert %{edition: "Director's Cut"} = Repo.get_by!(MediaFile, width: 1920)
+
+      # It plays when it's picked; the version without an edition is first.
+      movie = Repo.get_by!(Movie, tmdb_id: 949)
+      assert [%{edition: nil}, %{edition: "Director's Cut"}] = Catalog.movie_files(movie).versions
+    end
+
+    test "is the second part; the old file becomes the first", %{item: item, old: old} do
+      {:ok, item} = choose(item, "Heat.1995.2160p/Heat.1995.2160p.mkv", %{"as" => "part"})
+      assert %{status: "done"} = Run.run(item)
+
+      assert library_files("Movies") == [
+               "Heat (1995) {tmdb-949}/Heat (1995) - part1.mkv",
+               "Heat (1995) {tmdb-949}/Heat (1995) - part2.mkv"
+             ]
+
+      movie = Repo.get_by!(Movie, tmdb_id: 949)
+      assert [%{id: id, parts: [p1, p2]}] = Catalog.movie_files(movie).versions
+      assert {id, p1.id, p1.part_number, p2.part_number} == {old.id, old.id, 1, 2}
+      assert p1.part_group == old.id and p2.part_group == old.id
+    end
+
+    test "can go before the old file", %{item: item} do
+      {:ok, item} =
+        choose(item, "Heat.1995.2160p/Heat.1995.2160p.mkv", %{"as" => "part", "part" => "1"})
+
+      assert %{status: "done"} = Run.run(item)
+
+      assert %{part_number: 1, width: 1920} =
+               Repo.get_by!(MediaFile, path: "Heat (1995) {tmdb-949}/Heat (1995) - part1.mkv")
+
+      assert %{part_number: 2, width: 320} =
+               Repo.get_by!(MediaFile, path: "Heat (1995) {tmdb-949}/Heat (1995) - part2.mkv")
+    end
+
+    test "replaces the old one, whose subtitles follow it", %{item: item, old: old} do
+      sub =
+        Path.join(Libraries.dir(library("Movies")), "Heat (1995) {tmdb-949}/Heat (1995).en.srt")
+
+      File.write!(sub, @srt)
+
+      Repo.insert!(%SubtitleFile{
+        file_id: old.id,
+        path: "Heat (1995) {tmdb-949}/Heat (1995).en.srt",
+        language: "en",
+        source: "release"
+      })
+
+      {:ok, item} = choose(item, "Heat.1995.2160p/Heat.1995.2160p.mkv", %{"as" => "replace"})
+      assert %{status: "done"} = Run.run(item)
+
+      assert library_files("Movies") == [
+               "Heat (1995) {tmdb-949}/Heat (1995).en.srt",
+               "Heat (1995) {tmdb-949}/Heat (1995).mkv"
+             ]
+
+      assert trash_files() == ["Heat (1995).mkv"]
+      new = Repo.get_by!(MediaFile, role: "movie")
+      assert new.width == 1920
+      assert [%{language: "en"}] = Repo.all(from s in SubtitleFile, where: s.file_id == ^new.id)
+    end
+  end
+
+  describe "parts of an episode" do
+    setup do
+      imported!("TV Shows", "Dark.S01E01.mkv")
+      :ok
+    end
+
+    test "any number of files join the library's episode as its parts" do
+      drop("TV Shows", [{"Dark.S01E01.B.mkv", :hd}])
+      item = import!("TV Shows", "Dark.S01E01.B.mkv")
+      assert [%{"status" => "conflict", "episodes" => [1], "season" => 1}] = item.files
+      {:ok, item} = choose(Import.get!(item.id), "Dark.S01E01.B.mkv", %{"as" => "part"})
+      assert %{status: "done"} = Run.run(item)
+
+      drop("TV Shows", [{"Dark.S01E01.C.mkv", {:titled, "C"}}])
+      item = import!("TV Shows", "Dark.S01E01.C.mkv")
+      assert [%{"conflicts" => [%{"parts" => 2}]}] = item.files
+      {:ok, item} = choose(Import.get!(item.id), "Dark.S01E01.C.mkv", %{"as" => "part"})
+      assert %{status: "done"} = Run.run(item)
+
+      season = "Dark (2017) {tmdb-70523}/Season 01/"
+
+      assert library_files("TV Shows") == [
+               season <> "Dark (2017) - S01E01 - Title 1x1 - part1.mkv",
+               season <> "Dark (2017) - S01E01 - Title 1x1 - part2.mkv",
+               season <> "Dark (2017) - S01E01 - Title 1x1 - part3.mkv"
+             ]
+
+      show = Repo.get_by!(Show, tmdb_id: 70_523)
+      [{_episode, [version]}] = Map.to_list(Catalog.episode_versions(show))
+      assert Enum.map(version.parts, & &1.part_number) == [1, 2, 3]
+    end
+
+    test "two files of one release with one number: the second asks" do
+      drop("TV Shows", [
+        {"Dark.S01/Dark.S01E02.a.mkv", :video},
+        {"Dark.S01/Dark.S01E02.b.mkv", :hd}
+      ])
+
+      item = import!("TV Shows", "Dark.S01")
+      assert item.status == "needs_match"
+
+      assert [
+               %{"path" => "Dark.S01/Dark.S01E02.a.mkv", "status" => "matched"},
+               %{
+                 "path" => "Dark.S01/Dark.S01E02.b.mkv",
+                 "status" => "conflict",
+                 "conflicts" => [
+                   %{"ref" => "video:Dark.S01/Dark.S01E02.a.mkv", "in" => "release"}
+                 ]
+               }
+             ] = Enum.sort_by(item.files, & &1["path"])
+
+      {:ok, item} =
+        choose(Import.get!(item.id), "Dark.S01/Dark.S01E02.b.mkv", %{
+          "as" => "part",
+          "of" => "video:Dark.S01/Dark.S01E02.a.mkv"
+        })
+
+      assert %{status: "done"} = Run.run(item)
+
+      assert library_files("TV Shows") |> Enum.filter(&(&1 =~ "S01E02")) == [
+               "Dark (2017) {tmdb-70523}/Season 01/Dark (2017) - S01E02 - part1.mkv",
+               "Dark (2017) {tmdb-70523}/Season 01/Dark (2017) - S01E02 - part2.mkv"
+             ]
+
+      [a, b] = Repo.all(from f in MediaFile, where: like(f.path, "%S01E02%"), order_by: f.path)
+      assert a.part_group == a.id and b.part_group == a.id
+    end
+
+    test "files named as parts are its parts, without a question" do
+      drop("TV Shows", [
+        {"Dark.S01/Dark.S01E03.pt2.mkv", :hd},
+        {"Dark.S01/Dark.S01E03.pt1.mkv", :video}
+      ])
+
+      assert %{status: "done"} = import!("TV Shows", "Dark.S01")
+
+      assert [%{part_number: 1, width: 320}, %{part_number: 2, width: 1920}] =
+               Repo.all(from f in MediaFile, where: like(f.path, "%S01E03%"), order_by: f.path)
+    end
+  end
+
+  test "a file not on TMDB is numbered by hand as an episode TMDB lists" do
+    drop("TV Shows", [{"Dark.S01E09.mkv", :video}])
+    item = import!("TV Shows", "Dark.S01E09.mkv")
+    assert [%{"not_listed" => true}] = item.files
+
+    {:ok, item} =
+      choose(Import.get!(item.id), "Dark.S01E09.mkv", %{"season" => "2", "episodes" => ["1"]})
+
+    assert %{status: "done"} = Run.run(item)
+    assert [path] = library_files("TV Shows")
+    assert path =~ "Season 02/Dark (2017) - S02E01"
+  end
+
+  # A choice made in the Edit popup: the title the video is matched to,
+  # with what's asked.
+  defp choose(item, path, choice) do
+    file = file_row(item, path)
+    Import.choose(item, path, Map.merge(%{"tmdb_id" => to_string(file["tmdb_id"])}, choice))
   end
 
   describe "stored metadata first" do

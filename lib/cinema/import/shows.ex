@@ -286,7 +286,8 @@ defmodule Cinema.Import.Shows do
         season,
         Enum.map(episodes, &{&1.episode_number, &1.name}),
         ext,
-        label: opts[:label]
+        label: opts[:label],
+        part: opts[:part]
       )
 
     Path.join([show.dir_path, Naming.season_dir(season), name])

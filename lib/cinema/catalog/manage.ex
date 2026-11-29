@@ -13,19 +13,65 @@ defmodule Cinema.Catalog.Manage do
 
   # ---- Remove ------------------------------------------------------------------
 
-  @doc "Moves one file (and its subtitles) to the trash and forgets it."
+  @doc """
+  Moves one video (and its subtitles) to the trash and forgets it: every
+  part of it, when it's split over several files.
+  """
   def remove_file(%MediaFile{} = file) do
-    file = Repo.preload(file, [:library, :subtitles])
+    file = Repo.preload(file, :library)
     dir = Libraries.dir(file.library)
 
-    for path <- [file.path | Enum.map(file.subtitles, & &1.path)] do
-      abs = Path.join(dir, path)
-      if File.exists?(abs), do: FS.trash(abs, dir, file.library.name)
-      FS.remove_empty_dirs(Path.dirname(abs), dir)
+    files =
+      case file.part_group do
+        nil -> [file]
+        group -> Repo.all(from f in MediaFile, where: f.part_group == ^group)
+      end
+
+    for f <- Repo.preload(files, :subtitles) do
+      for path <- [f.path | Enum.map(f.subtitles, & &1.path)] do
+        abs = Path.join(dir, path)
+        if File.exists?(abs), do: FS.trash(abs, dir, file.library.name)
+        FS.remove_empty_dirs(Path.dirname(abs), dir)
+      end
+
+      Repo.delete!(f)
     end
 
-    Repo.delete!(file)
     changed()
+  end
+
+  @doc """
+  Makes a library video part `n` of the video whose parts share `group`:
+  it's renamed to match (` - partN`), with its subtitles.
+  """
+  def renumber_part(%MediaFile{} = file, n, group) do
+    file = Repo.preload(file, [:library, :subtitles, :movie, :show, :episodes], force: true)
+
+    assignment =
+      case file do
+        %{movie: %Movie{} = movie} ->
+          %{movie: movie, part: n}
+
+        %{show: %Show{} = show, episodes: [first | _] = episodes} ->
+          %{
+            show: show,
+            season: file.season_number || first.season_number,
+            episodes: Enum.sort_by(episodes, & &1.episode_number),
+            part: n
+          }
+      end
+
+    dest =
+      Kind.for(file.library).destination(
+        assignment,
+        String.downcase(Path.extname(file.path)),
+        label: file_label(file),
+        part: n
+      )
+
+    Repo.transaction(fn ->
+      move_file(file.library, file, fn _ -> dest end, part_number: n, part_group: group)
+    end)
   end
 
   @doc "Moves every file of a movie or show to the trash and forgets the title."
@@ -133,7 +179,8 @@ defmodule Cinema.Catalog.Manage do
                 Shows.destination(
                   %{show: target, season: season, episodes: episodes},
                   Path.extname(file.path),
-                  label: label
+                  label: label,
+                  part: file.part_number
                 )
 
               move_file(show.library, file, fn _ -> dest end, show_id: target.id)
@@ -246,12 +293,14 @@ defmodule Cinema.Catalog.Manage do
   def extra_to_episode(%MediaFile{}, _episode),
     do: {:error, "Only an extra can become an episode."}
 
-  # The " - 2160p" a version's name ends with, if it has one.
-  defp file_label(%{version_label: label, path: path}) when is_binary(label) do
-    if String.ends_with?(Path.rootname(path), " - " <> label), do: label
-  end
+  # The " - 2160p" (or " - Extended") a version's name ends with, before
+  # its " - partN", if it has one.
+  defp file_label(%{path: path} = file) do
+    name = Regex.replace(~r/ - part\d+$/, Path.rootname(path), "")
 
-  defp file_label(_), do: nil
+    [file.edition, file.version_label]
+    |> Enum.find(&(is_binary(&1) and String.ends_with?(name, " - " <> &1)))
+  end
 
   defp rename_prefix(rel, old, new) do
     base = Path.basename(rel)

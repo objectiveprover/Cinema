@@ -90,8 +90,9 @@ defmodule Cinema.Naming do
   end
 
   @doc """
-  An episode file: `Show (Year) - S01E01[-E02][ - Title[ & Title]][ - label].ext`.
-  `episodes` is a list of `{episode_number, title}`, all in `season`.
+  An episode file: `Show (Year) - S01E01[-E02][ - Title[ & Title]][ - label][ - partN].ext`.
+  `episodes` is a list of `{episode_number, title}`, all in `season`;
+  `part:` is the part of an episode split over several files.
   Generic titles ("Episode 5") are left out; the title part is shortened
   when the name would be too long.
   """
@@ -108,7 +109,12 @@ defmodule Cinema.Naming do
       |> Enum.join(" & ")
 
     head = "#{with_year(show, year)} - #{code}"
-    label = if opts[:label], do: " - " <> opts[:label], else: ""
+
+    label =
+      [opts[:label], opts[:part] && "part#{opts[:part]}"]
+      |> Enum.reject(&is_nil/1)
+      |> Enum.map_join(&(" - " <> &1))
+
     room = @max_bytes - byte_size(head) - byte_size(label) - byte_size(ext) - 3
 
     title_part =

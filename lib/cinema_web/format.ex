@@ -92,8 +92,9 @@ defmodule CinemaWeb.Format do
   def video(_), do: nil
 
   @doc """
-  One version of a video, to tell it from the others: its picture and its
-  container, as `1080p HEVC HDR · MKV`.
+  One version of a video, to tell it from the others: its edition (an
+  alternate cut's name), its picture and its container, as
+  `Extended · 1080p HEVC HDR · MKV`.
   """
   def version(file) do
     picture =
@@ -104,7 +105,9 @@ defmodule CinemaWeb.Format do
 
     container = file.path |> Path.extname() |> String.trim_leading(".") |> String.upcase()
 
-    [picture, container] |> Enum.reject(&(&1 in [nil, ""])) |> Enum.join(" · ")
+    [Map.get(file, :edition), picture, container]
+    |> Enum.reject(&(&1 in [nil, ""]))
+    |> Enum.join(" · ")
   end
 
   defp codec("h264"), do: "H.264"

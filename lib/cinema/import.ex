@@ -142,6 +142,11 @@ defmodule Cinema.Import do
 
   A video marked as an extra has "tmdb_id", "extra" (its kind), "title"
   and, for shows, "season" (none: the whole show).
+
+  A video of an episode (or movie) that already has a file says how it
+  joins it (see `Cinema.Import.Conflicts`): "as" (`part`, `quality`,
+  `alternate` or `replace`), "of" (`file:<id>` or `video:<path>`), "part"
+  (its place among the parts) and "edition" (an alternate version's name).
   """
   def choose(%Item{} = item, path, choice) do
     restart(item, %{manual: Map.put(item.manual, path, normalize_choice(choice))})
@@ -172,11 +177,40 @@ defmodule Cinema.Import do
   def choose_show(%Item{} = item, paths, tmdb_id) do
     manual =
       Enum.reduce(paths, item.manual, fn path, acc ->
-        Map.update(acc, path, %{"tmdb_id" => tmdb_id}, &Map.put(&1, "tmdb_id", tmdb_id))
+        Map.update(
+          acc,
+          path,
+          %{"tmdb_id" => tmdb_id},
+          &(&1 |> Map.delete("unmatched") |> Map.put("tmdb_id", tmdb_id))
+        )
       end)
 
     restart(item, %{manual: manual})
   end
+
+  @doc """
+  Takes back the matches of the videos at `paths` of a held release, then
+  tries it again: they wait, unmatched, until they're matched by hand (see
+  `choose/3` and `choose_show/3`), however clearly their names say it. A
+  TV video keeps its show and season, so only its episode is picked again.
+  """
+  def unmatch(%Item{} = item, paths) do
+    manual =
+      Map.merge(item.manual, Map.new(paths, &{&1, unmatched_choice(item, &1)}))
+
+    restart(item, %{manual: manual})
+  end
+
+  defp unmatched_choice(%Item{library: %{kind: "shows"}} = item, path) do
+    file = Enum.find(item.files, %{}, &(&1["path"] == path))
+
+    file
+    |> Map.take(~w(tmdb_id season))
+    |> Map.reject(fn {_, v} -> is_nil(v) end)
+    |> Map.put("unmatched", true)
+  end
+
+  defp unmatched_choice(_item, _path), do: %{"unmatched" => true}
 
   @doc """
   Moves videos of a TV release to other seasons of the show `tmdb_id`
@@ -189,7 +223,7 @@ defmodule Cinema.Import do
         choice = %{"tmdb_id" => tmdb_id, "season" => season}
 
         Map.update(acc, path, choice, fn old ->
-          old |> Map.drop(~w(extra title)) |> Map.merge(choice)
+          old |> Map.drop(~w(extra title unmatched)) |> Map.merge(choice)
         end)
       end)
 
@@ -197,21 +231,36 @@ defmodule Cinema.Import do
   end
 
   @extra_kinds Cinema.Naming.extra_kinds() -- ["sample"]
+  @joins ~w(part quality alternate replace)
 
   @doc "The kinds a video can be marked as, when it's an extra."
   def extra_kinds, do: @extra_kinds
 
   defp normalize_choice(choice) do
     choice
-    |> Map.take(~w(tmdb_id season episodes extra title))
+    |> Map.take(~w(tmdb_id season episodes extra title as of part edition))
     |> Enum.flat_map(fn
       {"extra", kind} ->
         if kind in @extra_kinds, do: [{"extra", kind}], else: []
 
-      {"title", title} ->
-        case Cinema.Naming.sanitize(to_string(title)) do
+      {key, text} when key in ~w(title edition) ->
+        case Cinema.Naming.sanitize(to_string(text)) do
           "" -> []
-          title -> [{"title", title}]
+          text -> [{key, text}]
+        end
+
+      {"as", as} ->
+        if as in @joins, do: [{"as", as}], else: []
+
+      {"of", ref} ->
+        if is_binary(ref) and Regex.match?(~r/^(file:\d+|video:.+)$/, ref),
+          do: [{"of", ref}],
+          else: []
+
+      {"part", n} ->
+        case integer(n) do
+          n when is_integer(n) and n > 0 -> [{"part", n}]
+          _ -> []
         end
 
       {"episodes", value} ->
@@ -295,6 +344,74 @@ defmodule Cinema.Import do
   @doc "The catalogued show `tmdb_id` in `library`, if any."
   def show(library, tmdb_id),
     do: Repo.get_by(Cinema.Catalog.Show, library_id: library.id, tmdb_id: tmdb_id)
+
+  @doc """
+  The files a video of a held release meets as the episode `number` of
+  `season` (or as its movie, in a movie library: no season or number): the
+  library's versions of it, then the release's other videos of it. Each is
+  `%{"ref", "in", "path", "label", "parts"}`, as `Cinema.Import.Run` lists
+  a conflict's.
+  """
+  def meets(%Item{} = item, file, season \\ nil, number \\ nil) do
+    item = Repo.preload(item, :library)
+    tmdb_id = file["tmdb_id"]
+
+    {files, same?} =
+      case item.library.kind do
+        "shows" ->
+          with %Cinema.Catalog.Show{} = show <- show(item.library, tmdb_id),
+               true <- is_integer(number),
+               [_ | _] = episodes <- Cinema.Catalog.Store.episodes(show, season, [number]) do
+            {Cinema.Import.Shows.existing(%{episodes: episodes}),
+             &(&1["season"] == season and number in (&1["episodes"] || []))}
+          else
+            _ -> {[], fn _ -> false end}
+          end
+
+        "movies" ->
+          case Repo.get_by(Cinema.Catalog.Movie, library_id: item.library_id, tmdb_id: tmdb_id) do
+            nil -> {[], fn _ -> true end}
+            movie -> {Cinema.Import.Movies.existing(%{movie: movie}), fn _ -> true end}
+          end
+      end
+
+    # Other videos of the release already joining a file as its parts.
+    joining = fn ref ->
+      Enum.count(item.manual, fn {path, c} ->
+        path != file["path"] and c["as"] == "part" and c["of"] == ref
+      end)
+    end
+
+    library =
+      for version <- Catalog.complete_versions(files),
+          ref = "file:#{version.id}",
+          do: %{
+            "ref" => ref,
+            "in" => "library",
+            "path" => version.path,
+            "label" => Cinema.Import.Run.file_label(version),
+            "parts" => length(Catalog.version_parts(version)) + joining.(ref)
+          }
+
+    release =
+      for f <- item.files,
+          f["type"] in [nil, "video"],
+          f["path"] != file["path"],
+          f["tmdb_id"] == tmdb_id,
+          f["status"] in ~w(matched conflict duplicate),
+          !f["extra"],
+          same?.(f),
+          ref = "video:" <> f["path"],
+          do: %{
+            "ref" => ref,
+            "in" => "release",
+            "path" => f["path"],
+            "label" => f["label"],
+            "parts" => 1 + joining.(ref)
+          }
+
+    library ++ release
+  end
 
   @doc """
   Sets the type of the show `tmdb_id` (see `Cinema.Catalog.ShowKind`),

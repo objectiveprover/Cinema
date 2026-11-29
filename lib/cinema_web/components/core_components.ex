@@ -55,9 +55,30 @@ defmodule CinemaWeb.CoreComponents do
       export default {
         mounted() {
           const close = () => this.pushEvent(this.el.dataset.close, {})
-          this.el.addEventListener("cancel", (event) => { event.preventDefault(); close() })
-          // The dialog has no padding, so a click on the dialog itself is a click outside the panel.
-          this.el.addEventListener("click", (event) => { if (event.target === this.el) close() })
+          // A native dropdown's list is drawn outside the panel. While one is open, neither
+          // Escape nor a click outside closes the modal: they only close the dropdown.
+          const dropdownOpen = () => {
+            try { return this.el.querySelector("select:open") !== null }
+            catch { return this.el.contains(document.activeElement) && document.activeElement.tagName === "SELECT" }
+          }
+          // The dialog has no padding, so the dialog itself is the area outside the panel. Picking
+          // an option that hangs outside the panel ends with a release over that area, so a click
+          // only closes the modal when the press started there too.
+          let pressedOutside = false
+          this.el.addEventListener("pointerdown", (event) => {
+            const open = dropdownOpen()
+            pressedOutside = event.target === this.el && !open
+            if (event.target === this.el && open) document.activeElement.blur()
+          })
+          this.el.addEventListener("cancel", (event) => {
+            event.preventDefault()
+            if (!dropdownOpen()) close()
+          })
+          this.el.addEventListener("click", (event) => {
+            const outside = pressedOutside && event.target === this.el
+            pressedOutside = false
+            if (outside) close()
+          })
           this.el.showModal()
         },
         updated() {

@@ -1352,6 +1352,33 @@ body:has(.modal[open]) {
   overflow-wrap: anywhere;
 }
 
+/* An Edit popup's note under the episode: the files it already has, then
+   how this one joins them. */
+.joins {
+  margin-top: var(--space-2);
+}
+
+.joins > * + * {
+  margin-top: var(--space-1);
+}
+
+.joins__head {
+  padding-top: var(--space-1);
+}
+
+/* What the chosen option asks for, under its name. */
+.choice__more {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: var(--space-1) var(--space-2);
+  padding: 0 0 0.75rem calc(1.125rem + var(--space-2)); /* the radio, then the gap */
+}
+
+.choice__more > .field__hint {
+  flex-basis: 100%;
+}
+
 /* A popup's options: label left, controls right, a line between them. */
 .modal-row {
   display: grid;

@@ -180,11 +180,55 @@ defmodule Cinema.Catalog do
       )
 
     {main, extras} = Enum.split_with(files, &(&1.role == "movie"))
-    %{versions: best_first(main), extras: sort_extras(extras)}
+    %{versions: group_versions(main), extras: sort_extras(extras)}
   end
 
-  @doc "Versions of one video, best first: the highest resolution, then by path."
-  def best_first(files), do: Enum.sort_by(files, &{-(&1.height || 0), &1.path})
+  @doc """
+  The files of one video grouped into its versions, best first. A whole
+  file is a version; the parts of a video split over several files (they
+  share `part_group`) are one, which stands as its first part with every
+  part, in order, in `parts`.
+  """
+  def group_versions(files) do
+    {split, whole} = Enum.split_with(files, &(&1.part_group != nil))
+
+    leads =
+      split
+      |> Enum.group_by(& &1.part_group)
+      |> Enum.map(fn {_group, parts} ->
+        [first | _] = parts = Enum.sort_by(parts, &{&1.part_number || 0, &1.path})
+        %{first | parts: parts}
+      end)
+
+    best_first(whole ++ leads)
+  end
+
+  @doc """
+  Versions of one video, best first: those without an edition (an
+  alternate cut plays when it's picked), then the highest resolution, then
+  by path.
+  """
+  def best_first(files),
+    do: Enum.sort_by(files, &{Map.get(&1, :edition) != nil, -(&1.height || 0), &1.path})
+
+  @doc """
+  The versions (`group_versions/1`) of some files of a title, with every
+  part of a split video even when only some of its parts were given.
+  """
+  def complete_versions(files) do
+    groups = files |> Enum.map(& &1.part_group) |> Enum.reject(&is_nil/1) |> Enum.uniq()
+
+    parts =
+      if groups == [],
+        do: [],
+        else: Repo.all(from f in MediaFile, where: f.part_group in ^groups and not f.missing)
+
+    (files ++ parts) |> Enum.uniq_by(& &1.id) |> group_versions()
+  end
+
+  @doc "The files of a version, in order: its parts, or the file itself."
+  def version_parts(%{parts: [_ | _] = parts}), do: parts
+  def version_parts(file), do: [file]
 
   @doc """
   The one of `versions` with the id `id` (an integer or a URL parameter),
@@ -251,7 +295,7 @@ defmodule Cinema.Catalog do
 
     pairs
     |> Enum.group_by(&elem(&1, 0), &loaded[elem(&1, 1).id])
-    |> Map.new(fn {episode_id, files} -> {episode_id, best_first(files)} end)
+    |> Map.new(fn {episode_id, files} -> {episode_id, group_versions(files)} end)
   end
 
   @doc "A show's extras, show-wide first, then by season."
