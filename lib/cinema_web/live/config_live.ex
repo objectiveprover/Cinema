@@ -53,6 +53,7 @@ defmodule CinemaWeb.ConfigLive do
       held: held,
       series: series(tv),
       releases: releases,
+      movie_libraries: Enum.filter(Libraries.list(), &(&1.kind == "movies")),
       active: Import.active(),
       recent: Import.recent()
     )
@@ -110,12 +111,9 @@ defmodule CinemaWeb.ConfigLive do
   def handle_event("search", %{"id" => id, "query" => query, "year" => year}, socket) do
     item = Import.get!(id)
 
-    case Import.search(item.library.kind, String.trim(query), parse_year(year)) do
-      {:ok, results} ->
-        {:noreply, update(socket, :searches, &Map.put(&1, item.id, Enum.take(results, 8)))}
-
-      {:error, message} ->
-        {:noreply, put_flash(socket, :error, message)}
+    case typed_search(item.library.kind, query, year) do
+      {:ok, search} -> {:noreply, update(socket, :searches, &Map.put(&1, item.id, search))}
+      {:error, message} -> {:noreply, put_flash(socket, :error, message)}
     end
   end
 
@@ -144,7 +142,7 @@ defmodule CinemaWeb.ConfigLive do
       file: file,
       title_name: name,
       extra: "other",
-      title: Cinema.Parse.extra_title(path, name),
+      title: Cinema.Parse.extra_title(path, name, file["embedded_title"]),
       season: get_in(file, ["guess", "season"])
     }
 
@@ -200,13 +198,38 @@ defmodule CinemaWeb.ConfigLive do
   end
 
   def handle_event("search_series", %{"series" => id, "query" => query, "year" => year}, socket) do
-    case Import.search("shows", String.trim(query), parse_year(year)) do
-      {:ok, results} ->
-        {:noreply, update(socket, :searches, &Map.put(&1, id, Enum.take(results, 8)))}
-
-      {:error, message} ->
-        {:noreply, put_flash(socket, :error, message)}
+    case typed_search("shows", query, year) do
+      {:ok, search} -> {:noreply, update(socket, :searches, &Map.put(&1, id, search))}
+      {:error, message} -> {:noreply, put_flash(socket, :error, message)}
     end
+  end
+
+  # A release in the wrong library's inbox (a movie among the shows): moved
+  # to the right one and imported there. A series moves all its releases.
+  def handle_event("move_library", %{"library" => library_id} = params, socket) do
+    target = Libraries.get!(library_id)
+
+    items =
+      case params do
+        %{"series" => id} -> socket |> find_series(id) |> then(&((&1 && &1.items) || []))
+        %{"id" => id} -> [Import.get!(id)]
+      end
+
+    errors =
+      items
+      |> Enum.map(&Import.move_to_library(&1, target))
+      |> Enum.flat_map(fn
+        {:error, message} -> [message]
+        _ -> []
+      end)
+
+    socket =
+      case errors do
+        [] -> put_flash(socket, :info, "Moved to #{target.name}; importing it there.")
+        [message | _] -> put_flash(socket, :error, message)
+      end
+
+    {:noreply, load(socket, :import)}
   end
 
   def handle_event("choose_series_show", %{"series" => id, "tmdb_id" => tmdb_id}, socket) do
@@ -218,7 +241,8 @@ defmodule CinemaWeb.ConfigLive do
     {:noreply, socket |> update(:searches, &Map.delete(&1, id)) |> load(:import)}
   end
 
-  # A season's Edit popup: find the season on TMDB as another entry.
+  # A season's Edit popup: the show every file of the season belongs to, or the
+  # TMDB entry the season is listed as on its own.
   def handle_event("open_season_edit", %{"series" => id, "season" => n}, socket) do
     case find_series(socket, id) do
       nil ->
@@ -236,6 +260,7 @@ defmodule CinemaWeb.ConfigLive do
             show_name: series.name,
             query: series.name,
             results: nil,
+            error: nil,
             picked: nil,
             episodes: Enum.find(series.seasons, %{rows: []}, &(&1.number == n)).rows,
             targets: season_targets(series, n),
@@ -294,18 +319,9 @@ defmodule CinemaWeb.ConfigLive do
   def handle_event("pick_source", %{"tmdb_id" => source}, %{assigns: %{modal: modal}} = socket) do
     source = String.to_integer(source)
 
-    case Import.tmdb_seasons(source) do
-      {:ok, [only]} ->
-        apply_source(socket, modal, source, only.number)
-
-      {:ok, seasons} ->
-        name = Enum.find_value(modal.results, &(&1.tmdb_id == source && &1.title))
-        picked = %{tmdb_id: source, name: name, seasons: seasons}
-        {:noreply, assign(socket, :modal, %{modal | picked: picked})}
-
-      {:error, message} ->
-        {:noreply, put_flash(socket, :error, message)}
-    end
+    if source == modal.tmdb_id,
+      do: use_show_for_season(socket, modal),
+      else: pick_entry(socket, modal, source)
   end
 
   def handle_event("pick_source_season", %{"season" => ""}, socket), do: {:noreply, socket}
@@ -448,14 +464,76 @@ defmodule CinemaWeb.ConfigLive do
     end
   end
 
+  # What a search typed on the page found: `%{query, results, movie}`. A TV
+  # search that finds nothing is tried as a movie too, since a movie
+  # dropped into a TV library's inbox is searched as a show; `movie` is
+  # the one that matched.
+  defp typed_search(kind, query, year) do
+    query = String.trim(query)
+
+    with {:ok, results} <- Import.search(kind, query, year) do
+      movie = if kind == "shows", do: closer_movie(query, year, List.first(results))
+      {:ok, %{query: query, results: Enum.take(results, 8), movie: movie}}
+    end
+  end
+
+  # The movie the words name, when it's a good match and a better one than
+  # the best show.
+  defp closer_movie(query, year, best_show) do
+    case Import.search("movies", query, year) do
+      {:ok, [%{score: score} = top | _]}
+      when score >= 0.75 and (best_show == nil or score > best_show.score) ->
+        top
+
+      _ ->
+        nil
+    end
+  end
+
   defp search_sources(modal, query) do
-    results =
+    {results, error} =
       case Import.search("shows", String.trim(query || ""), nil) do
-        {:ok, results} -> results |> Enum.reject(&(&1.tmdb_id == modal.tmdb_id)) |> Enum.take(8)
-        {:error, _} -> []
+        {:ok, results} ->
+          {Enum.take(results, 8), nil}
+
+        {:error, message} ->
+          {nil, message}
       end
 
-    %{modal | query: query, results: results}
+    %{modal | query: query, results: results, error: error}
+  end
+
+  # Another entry picked for a season: its only season is used, or the user
+  # says which.
+  defp pick_entry(socket, modal, source) do
+    case Import.tmdb_seasons(source) do
+      {:ok, [only]} ->
+        apply_source(socket, modal, source, only.number)
+
+      {:ok, seasons} ->
+        name = Enum.find_value(modal.results, &(&1.tmdb_id == source && &1.title))
+        picked = %{tmdb_id: source, name: name, seasons: seasons}
+        {:noreply, assign(socket, :modal, %{modal | picked: picked})}
+
+      {:error, message} ->
+        {:noreply, put_flash(socket, :error, message)}
+    end
+  end
+
+  # The series' own show picked for a season: every video of the season is
+  # matched to it, keeping its season and episode numbers.
+  defp use_show_for_season(socket, modal) do
+    for {item, paths} <- Attention.season_files(modal.series, modal.season),
+        do: Import.choose_show(Import.get!(item.id), paths, modal.tmdb_id)
+
+    {:noreply,
+     socket
+     |> assign(:modal, nil)
+     |> put_flash(
+       :info,
+       "#{season(modal.season)} is matched to #{modal.show_name}; importing it."
+     )
+     |> load(:import)}
   end
 
   defp apply_source(socket, modal, source, source_season) do
@@ -561,13 +639,6 @@ defmodule CinemaWeb.ConfigLive do
     |> Enum.sort_by(&{elem(&1, 0) == 0, elem(&1, 0)})
   end
 
-  defp parse_year(text) do
-    case Integer.parse(to_string(text)) do
-      {y, ""} when y in 1880..2100 -> y
-      _ -> nil
-    end
-  end
-
   defp changeset_error(changeset) do
     changeset
     |> Ecto.Changeset.traverse_errors(fn {msg, _} -> msg end)
@@ -660,6 +731,7 @@ defmodule CinemaWeb.ConfigLive do
         active={@active}
         recent={@recent}
         searches={@searches}
+        movie_libraries={@movie_libraries}
       />
       <.libraries_tab
         :if={@tab == :libraries}
@@ -688,16 +760,27 @@ defmodule CinemaWeb.ConfigLive do
       <p :if={@held == []} class="muted">
         Nothing. Files dropped into an inbox (<span class="num">Inbox/&lt;Library&gt;</span>) are imported once they stop changing.
       </p>
-      <.series_block :for={series <- @series} series={series} results={@searches[series.id]} />
-      <.release :for={item <- @releases} item={item} results={@searches[item.id]} />
+      <.series_block
+        :for={series <- @series}
+        series={series}
+        search={@searches[series.id]}
+        movie_libraries={@movie_libraries}
+      />
+      <.release
+        :for={item <- @releases}
+        item={item}
+        search={@searches[item.id]}
+        movie_libraries={@movie_libraries}
+      />
     </section>
 
     <section :if={@active != []} class="section">
       <h2 class="section__head">In progress</h2>
       <ul class="rows">
-        <li :for={item <- @active}>
+        <li :for={item <- @active} class="row--table">
           <span class="video__path">{item.inbox_path}</span>
-          <span class="small muted">{item.library.name} · {status_label(item.status)}</span>
+          <span class="small muted">{item.library.name}</span>
+          <span class="small">{status_label(item.status)}</span>
         </li>
       </ul>
     </section>
@@ -706,15 +789,14 @@ defmodule CinemaWeb.ConfigLive do
       <h2 class="section__head">Recent</h2>
       <p :if={@recent == []} class="muted">No imports yet.</p>
       <ul class="rows">
-        <li :for={{item, titles} <- @recent}>
+        <li :for={{item, titles} <- @recent} class="row--table">
           <span :if={titles == []} class="video__path">{item.inbox_path}</span>
           <span :if={titles != []}>
             <.title_link :for={{title, i} <- Enum.with_index(titles)} title={title} first={i == 0} />
           </span>
-          <span class="small muted">
-            {item.library.name} · {summary(item)} ·
-            <time class="num">{Calendar.strftime(item.updated_at, "%Y-%m-%d %H:%M")}</time>
-          </span>
+          <span class="small muted">{item.library.name}</span>
+          <span class="small">{summary(item)}</span>
+          <time class="small muted num">{Calendar.strftime(item.updated_at, "%Y-%m-%d %H:%M")}</time>
         </li>
       </ul>
     </section>
@@ -741,10 +823,12 @@ defmodule CinemaWeb.ConfigLive do
   defp with_year(name, year), do: "#{name} (#{year})"
 
   attr :series, :map, required: true
-  attr :results, :list, default: nil
+  attr :search, :map, default: nil
+  attr :movie_libraries, :list, default: []
 
   # A series held for the user: its name and type, then its loose episodes
-  # and its seasons, each season with its own Edit.
+  # and its seasons, each season with its own Edit. A season whose videos are
+  # all matched is one row, its videos counted rather than listed.
   defp series_block(assigns) do
     ~H"""
     <section class="attention-section" id={"series-#{@series.id}"}>
@@ -771,7 +855,7 @@ defmodule CinemaWeb.ConfigLive do
 
       <div :if={!@series.tmdb_id} class="video">
         <div>
-          <p class="label">Search TMDB</p>
+          <p class="label">Search TMDB shows</p>
           <p class="small muted">The show you pick is used for every video of this series.</p>
         </div>
         <div class="stack">
@@ -791,9 +875,8 @@ defmodule CinemaWeb.ConfigLive do
             </label>
             <button class="button">Search</button>
           </form>
-          <p :if={@results == []} class="muted">Nothing found.</p>
-          <div :if={@results not in [nil, []]} class="candidates">
-            <div :for={c <- @results} class="candidate">
+          <div :if={@search && @search.results != []} class="candidates">
+            <div :for={c <- @search.results} class="candidate">
               <.poster path={c.poster_path} />
               <span>{c.title} <span class="muted num">{c.year}</span></span>
               <button
@@ -807,6 +890,12 @@ defmodule CinemaWeb.ConfigLive do
               </button>
             </div>
           </div>
+          <.search_note
+            :if={@search}
+            search={@search}
+            movie_libraries={@movie_libraries}
+            target={%{"series" => @series.id}}
+          />
         </div>
       </div>
 
@@ -814,21 +903,32 @@ defmodule CinemaWeb.ConfigLive do
 
       <div :for={season <- @series.seasons} class="attention-season">
         <div class="attention-season__head">
-          <h4 class="attention-season__title">
-            {season_title(@series.kind, season.number, season.name)}
-          </h4>
-          <button
-            :if={@series.tmdb_id && season.number != 0}
-            type="button"
-            class="button"
-            phx-click="open_season_edit"
-            phx-value-series={@series.id}
-            phx-value-season={season.number}
-          >
-            Edit
-          </button>
+          <div class="attention-season__name">
+            <h4 class="attention-season__title">
+              {season_title(@series.kind, season.number, season.name)}
+            </h4>
+            <span :if={season.matched} class="tag tag--muted">{season_count(season.rows)}</span>
+          </div>
+          <div class="attention-season__end">
+            <span :if={season.matched} class="tag tag--muted">Matched</span>
+            <button
+              :if={@series.tmdb_id && season.number != 0}
+              type="button"
+              class="button"
+              phx-click="open_season_edit"
+              phx-value-series={@series.id}
+              phx-value-season={season.number}
+            >
+              Edit
+            </button>
+          </div>
         </div>
-        <.file_row :for={row <- season.rows} item={row.item} file={row.file} />
+        <.file_row
+          :for={row <- season.rows}
+          :if={!season.matched}
+          item={row.item}
+          file={row.file}
+        />
       </div>
 
       <div :if={@series.subtitles != []} class="attention-season">
@@ -842,7 +942,8 @@ defmodule CinemaWeb.ConfigLive do
   end
 
   attr :item, :map, required: true
-  attr :results, :list, default: nil
+  attr :search, :map, default: nil
+  attr :movie_libraries, :list, default: []
 
   defp release(assigns) do
     ~H"""
@@ -899,7 +1000,9 @@ defmodule CinemaWeb.ConfigLive do
 
       <div :if={@item.status == "needs_match" and unmatched(@item) != []} class="video">
         <div>
-          <p class="label">Search TMDB</p>
+          <p class="label">
+            {if @item.library.kind == "shows", do: "Search TMDB shows", else: "Search TMDB movies"}
+          </p>
           <p class="small muted">
             {if @item.library.kind == "shows",
               do: "The show you pick is used for every video above that isn't matched.",
@@ -918,7 +1021,13 @@ defmodule CinemaWeb.ConfigLive do
             </label>
             <button class="button">Search</button>
           </form>
-          <.results :if={@results} item={@item} results={@results} />
+          <.results :if={@search && @search.results != []} item={@item} results={@search.results} />
+          <.search_note
+            :if={@search}
+            search={@search}
+            movie_libraries={@movie_libraries}
+            target={%{"id" => @item.id}}
+          />
         </div>
       </div>
     </article>
@@ -970,6 +1079,9 @@ defmodule CinemaWeb.ConfigLive do
           Subtitle{if @file["language"], do: " · #{String.upcase(@file["language"])}"}
         </p>
         <p :if={@file["type"] != "subtitle"} class="small muted">{guess_label(@file["guess"])}</p>
+        <p :if={@file["embedded_title"]} class="small muted">
+          Title in the file: {@file["embedded_title"]}
+        </p>
         <p :if={@file["label"]} class="small muted">{@file["label"]}</p>
       </div>
       <div class="stack">
@@ -1045,9 +1157,46 @@ defmodule CinemaWeb.ConfigLive do
     """
   end
 
+  attr :search, :map, required: true
+  attr :movie_libraries, :list, required: true
+  attr :target, :map, required: true, doc: "phx-value-* of the move: the series or the release"
+
+  # Under a search's results: that it found nothing, or that its words name
+  # a movie better than any show, in which case the release is probably in
+  # the wrong inbox and can be moved from here.
+  defp search_note(assigns) do
+    movie = assigns.search.movie
+    assigns = assign(assigns, :movie, movie && with_year(movie.title, movie.year))
+
+    ~H"""
+    <p :if={@search.results == [] and !@movie} class="muted">Nothing found.</p>
+    <div :if={@movie} class="stack">
+      <p :if={@search.results == []}>
+        No show on TMDB is called “{@search.query}”. There's a movie, {@movie}: this release may be
+        in the wrong inbox.
+      </p>
+      <p :if={@search.results != []}>
+        A movie, {@movie}, matches “{@search.query}” better than these shows: this release may be in
+        the wrong inbox.
+      </p>
+      <div :if={@movie_libraries != []} class="form-row">
+        <button
+          :for={library <- @movie_libraries}
+          type="button"
+          class="button"
+          phx-click="move_library"
+          phx-value-library={library.id}
+          {Map.new(@target, fn {k, v} -> {"phx-value-#{k}", v} end)}
+        >
+          Move to {library.name}
+        </button>
+      </div>
+    </div>
+    """
+  end
+
   defp results(assigns) do
     ~H"""
-    <p :if={@results == []} class="muted">Nothing found.</p>
     <div class="candidates">
       <div :for={c <- @results} class="candidate">
         <.poster path={c.poster_path} />
@@ -1262,8 +1411,9 @@ defmodule CinemaWeb.ConfigLive do
       <div class="modal__body">
         <.modal_row label="Find on TMDB">
           <p class="field__hint">
-            When TMDB lists this season as an entry of its own, pick it: its episodes become this
-            season's, keeping their numbers, for every file of the season.
+            Pick the show to match every file of the season to it. When TMDB lists this season as
+            an entry of its own, pick that entry: its episodes become this season's, keeping their
+            numbers.
           </p>
           <form id="find-season-form" class="form-row" phx-submit="find_season_search">
             <label class="field" style="flex: 1">
@@ -1274,6 +1424,7 @@ defmodule CinemaWeb.ConfigLive do
           </form>
 
           <div :if={@modal.picked == nil} class="picks">
+            <p :if={@modal.error} class="field__error">{@modal.error}</p>
             <p :if={@modal.results == []} class="muted">Nothing found.</p>
             <button
               :for={c <- @modal.results || []}
@@ -1283,7 +1434,10 @@ defmodule CinemaWeb.ConfigLive do
               phx-value-tmdb_id={c.tmdb_id}
             >
               <.poster path={c.poster_path} />
-              <span class="pick__name">{c.title}</span>
+              <span class="pick__name">
+                {c.title}
+                <span :if={c.tmdb_id == @modal.tmdb_id} class="small muted">This show</span>
+              </span>
               <span class="small muted num">{c.year}</span>
             </button>
           </div>
@@ -1445,6 +1599,15 @@ defmodule CinemaWeb.ConfigLive do
 
   defp plural(1, word), do: word
   defp plural(_, word), do: word <> "s"
+
+  # A matched season's videos: `8 episodes`, or `8 episodes, 1 extra`.
+  defp season_count(rows) do
+    {extras, episodes} = Enum.split_with(rows, & &1.file["extra"])
+
+    [{length(episodes), "episode"}, {length(extras), "extra"}]
+    |> Enum.reject(&(elem(&1, 0) == 0))
+    |> Enum.map_join(", ", fn {n, word} -> "#{n} #{plural(n, word)}" end)
+  end
 
   # ---- Libraries tab
 
@@ -1636,7 +1799,7 @@ defmodule CinemaWeb.ConfigLive do
   defp settings_tab(assigns) do
     ~H"""
     <.form for={@form} id="settings" phx-change="validate_settings" phx-submit="save_settings">
-      <section class="section">
+      <section class="section section--aside">
         <h2 class="section__head">Playback</h2>
         <div class="form-grid">
           <.setting
@@ -1664,7 +1827,7 @@ defmodule CinemaWeb.ConfigLive do
         </div>
       </section>
 
-      <section class="section">
+      <section class="section section--aside">
         <h2 class="section__head">Transcoding</h2>
         <div class="form-grid">
           <label class="field">
@@ -1691,7 +1854,7 @@ defmodule CinemaWeb.ConfigLive do
         </div>
       </section>
 
-      <section class="section">
+      <section class="section section--aside">
         <h2 class="section__head">Inboxes</h2>
         <div class="form-grid">
           <.setting
@@ -1708,7 +1871,7 @@ defmodule CinemaWeb.ConfigLive do
         </div>
       </section>
 
-      <div class="section">
+      <div class="form-end">
         <button class="button button--primary">Save settings</button>
       </div>
     </.form>
@@ -1742,62 +1905,58 @@ defmodule CinemaWeb.ConfigLive do
 
   defp status_tab(assigns) do
     ~H"""
-    <section class="section">
-      <div class="specs">
-        <section class="specs__group">
-          <h2>Service</h2>
-          <dl>
-            <.spec label="Version" value={@status.version} />
-            <.spec label="Config file" value={@status.config_path} />
-            <.spec label="Config version" value={@status.config_version} />
-          </dl>
-        </section>
+    <section class="section section--aside">
+      <h2 class="section__head">Service</h2>
+      <dl>
+        <.spec label="Version" value={@status.version} />
+        <.spec label="Config file" value={@status.config_path} />
+        <.spec label="Config version" value={@status.config_version} />
+      </dl>
+    </section>
 
-        <section class="specs__group">
-          <h2>Storage</h2>
-          <dl>
-            <.spec
-              :for={
-                {key, label} <- [
-                  media_dir: "Media",
-                  main_db: "Database",
-                  metadata_db: "Metadata",
-                  images: "Images",
-                  cache: "Cache"
-                ]
-              }
-              label={label}
-              value={@status[key]}
-              size={@usage.ok? && size(@usage.result[key])}
-            />
-          </dl>
-        </section>
+    <section class="section section--aside">
+      <h2 class="section__head">Storage</h2>
+      <dl>
+        <.spec
+          :for={
+            {key, label} <- [
+              media_dir: "Media",
+              main_db: "Database",
+              metadata_db: "Metadata",
+              images: "Images",
+              cache: "Cache"
+            ]
+          }
+          label={label}
+          value={@status[key]}
+          size={@usage.ok? && size(@usage.result[key])}
+        />
+      </dl>
+    </section>
 
-        <section class="specs__group">
-          <h2>Secrets</h2>
-          <dl>
-            <.spec
-              :for={{name, set?} <- @status.secrets}
-              label={name}
-              value={if set?, do: "Set", else: "Not set"}
-              muted={!set?}
-            />
-          </dl>
-        </section>
+    <section class="section section--aside">
+      <h2 class="section__head">Secrets</h2>
+      <dl>
+        <.spec
+          :for={{name, set?} <- @status.secrets}
+          label={name}
+          value={if set?, do: "Set", else: "Not set"}
+          muted={!set?}
+        />
+      </dl>
+    </section>
 
-        <section class="specs__group">
-          <h2>Tools</h2>
-          <dl>
-            <.spec :for={{label, value} <- @status.transcoding} label={label} value={value} />
-            <.spec
-              :for={{tool, path} <- @status.tools}
-              label={tool}
-              value={path || "Not found"}
-              muted={!path}
-            />
-          </dl>
-        </section>
-      </div>
+    <section class="section section--aside">
+      <h2 class="section__head">Tools</h2>
+      <dl>
+        <.spec :for={{label, value} <- @status.transcoding} label={label} value={value} />
+        <.spec
+          :for={{tool, path} <- @status.tools}
+          label={tool}
+          value={path || "Not found"}
+          muted={!path}
+        />
+      </dl>
     </section>
     """
   end
@@ -1810,7 +1969,7 @@ defmodule CinemaWeb.ConfigLive do
   defp spec(assigns) do
     ~H"""
     <div class="spec">
-      <dt class="small muted">{@label}</dt>
+      <dt class="muted">{@label}</dt>
       <dd class={[is_integer(@value) && "num", @muted && "muted"]}>{@value}</dd>
       <dd :if={@size} class="small muted num">{@size}</dd>
     </div>

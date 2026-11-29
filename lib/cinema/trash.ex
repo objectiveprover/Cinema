@@ -77,7 +77,7 @@ defmodule Cinema.Trash do
         path
         |> File.ls!()
         |> Enum.reduce_while(:ok, fn child, :ok ->
-          case Cinema.FS.move_any(Path.join(path, child), free(inbox, child)) do
+          case Cinema.FS.move_any(Path.join(path, child), Cinema.FS.free_path(inbox, child)) do
             :ok -> {:cont, :ok}
             {:error, reason} -> {:halt, {:error, "Couldn't move #{child}: #{inspect(reason)}"}}
           end
@@ -91,18 +91,6 @@ defmodule Cinema.Trash do
       {:error, _} = error -> error
       _ -> {:error, "This entry doesn't say which library it came from."}
     end
-  end
-
-  defp free(dir, name) do
-    ext = Path.extname(name)
-    base = Path.rootname(name)
-
-    Stream.iterate(1, &(&1 + 1))
-    |> Stream.map(fn
-      1 -> Path.join(dir, name)
-      n -> Path.join(dir, "#{base} (#{n})#{ext}")
-    end)
-    |> Enum.find(&(not File.exists?(&1)))
   end
 
   @doc "Deletes an entry for good."

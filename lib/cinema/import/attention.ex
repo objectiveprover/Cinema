@@ -19,7 +19,7 @@ defmodule Cinema.Import.Attention do
 
   Each series is `%{key, id, library_id, title, name, tmdb_id, kind, items,
   loose, seasons, subtitles}`; rows are `%{item, file}`, and each season is
-  `%{number, name, rows}`.
+  `%{number, name, rows, matched}`, `matched` when every one of its videos is.
   """
   def series(items, known) do
     rows = for item <- items, file <- item.files, do: %{item: item, file: file}
@@ -102,7 +102,12 @@ defmodule Cinema.Import.Attention do
     rows
     |> Enum.group_by(&season_of(&1.file))
     |> Enum.map(fn {n, rows} ->
-      %{number: n, name: names[n], rows: Enum.sort_by(rows, &order/1)}
+      %{
+        number: n,
+        name: names[n],
+        rows: Enum.sort_by(rows, &order/1),
+        matched: Enum.all?(rows, &(&1.file["status"] == "matched"))
+      }
     end)
     |> Enum.sort_by(&{&1.number == 0, &1.number})
   end

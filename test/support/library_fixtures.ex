@@ -59,7 +59,11 @@ defmodule Cinema.LibraryFixtures do
 
   def library(name), do: Enum.find(Libraries.list(), &(&1.name == name))
 
-  @doc "Puts files in a library's inbox: `{path, :video | :hd | text}`."
+  @doc """
+  Puts files in a library's inbox: `{path, content}`, where content is
+  `:video`, `:hd`, `{:clip, name}`, `{:titled, title}` (the small clip with
+  a title stored inside) or text.
+  """
   def drop(library_name, files) do
     inbox = Libraries.inbox(library(library_name))
 
@@ -71,9 +75,15 @@ defmodule Cinema.LibraryFixtures do
         :video -> File.cp!(Path.join(@fixtures, "small.mkv"), dest)
         :hd -> File.cp!(Path.join(@fixtures, "hd.mkv"), dest)
         {:clip, name} -> File.cp!(Path.join(@fixtures, name), dest)
+        {:titled, title} -> titled(Path.join(@fixtures, "small.mkv"), title, dest)
         text -> File.write!(dest, text)
       end
     end
+  end
+
+  defp titled(source, title, dest) do
+    args = ["-i", source, "-map", "0", "-c", "copy", "-metadata", "title=" <> title]
+    {_, 0} = System.cmd("ffmpeg", ["-y", "-v", "error" | args] ++ [dest])
   end
 
   @doc "Imports a release now; returns the item."

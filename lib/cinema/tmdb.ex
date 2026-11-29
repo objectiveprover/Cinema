@@ -19,20 +19,23 @@ defmodule Cinema.TMDB do
   @season_extras ~w(credits aggregate_credits images videos external_ids translations)
   @episode_extras ~w(credits images videos external_ids translations)
 
-  defp get(path, params, opts \\ []), do: Metadata.get("tmdb", path, params, opts)
+  defp get(path, params, opts), do: Metadata.get("tmdb", path, params, opts)
 
-  def search_movie(query, year),
+  def search_movie(query, year, opts \\ []),
     do:
-      get("/search/movie", %{query: query, year: year, language: @language, include_adult: false})
+      get(
+        "/search/movie",
+        %{query: query, year: year, language: @language, include_adult: false},
+        opts
+      )
 
-  def search_tv(query, year),
+  def search_tv(query, year, opts \\ []),
     do:
-      get("/search/tv", %{
-        query: query,
-        first_air_date_year: year,
-        language: @language,
-        include_adult: false
-      })
+      get(
+        "/search/tv",
+        %{query: query, first_air_date_year: year, language: @language, include_adult: false},
+        opts
+      )
 
   def movie(id, opts \\ []), do: details("/movie/#{id}", opts)
   def tv(id, opts \\ []), do: details("/tv/#{id}", opts)

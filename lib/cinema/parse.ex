@@ -48,14 +48,72 @@ defmodule Cinema.Parse do
   end
 
   @doc """
+  The guess a title read on its own makes, as if it were a file name
+  without an extension, e.g. the title inside a video file:
+  `"Kojak - S01E02 - Close Cover"` names the show and the episode.
+  """
+  @spec guess_text(String.t()) :: Guess.t()
+  def guess_text(text), do: combine(read(text, :file), [])
+
+  @doc """
   A clean title for an extra from its file name: the name up to the release
   noise, without the title it belongs to (`title_name`) in front, e.g.
   `"The IT Crowd Extras 1 - Series 1 DVD-RIP x264.mkv"` →
   `"Extras 1 - Series 1"`. Falls back to the plain file name.
+
+  The title inside the video (`embedded`) is used instead of the file name
+  when, cleaned up the same way, it says more than the title's own name.
   """
-  @spec extra_title(String.t(), String.t() | nil) :: String.t()
-  def extra_title(file_name, title_name) do
+  @spec extra_title(String.t(), String.t() | nil, String.t() | nil) :: String.t()
+  def extra_title(file_name, title_name, embedded \\ nil) do
     stem = Path.rootname(Path.basename(file_name))
+    inner = embedded && extra_name(embedded, title_name)
+
+    cond do
+      inner not in [nil, ""] and words(inner) != words(title_name) -> inner
+      (name = extra_name(stem, title_name)) != "" -> name
+      true -> stem
+    end
+  end
+
+  defp words(nil), do: []
+
+  defp words(text),
+    do: ~r/[\p{L}\p{N}]+/u |> Regex.scan(String.downcase(text)) |> List.flatten()
+
+  defp extra_name(text, title_name) do
+    text
+    |> named()
+    |> drop_leading_title(title_name)
+    |> String.replace(~r/^[\s\-_.]*(?:\(?(?:19|20)\d{2}\)?(?![\p{L}\p{N}]))?/u, "")
+    |> String.trim()
+    |> String.trim_trailing("-")
+    |> String.trim()
+  end
+
+  @doc """
+  What a file's name calls its video, up to the release noise and without
+  tags, e.g. `"Movie - Kojak 1987 (The Price of Justice) 1080p.mp4"` →
+  `"Movie - Kojak 1987 (The Price of Justice)"`. For a video without an
+  episode number, this is the episode's name. Falls back to the plain
+  file name.
+  """
+  @spec own_name(String.t()) :: String.t()
+  def own_name(file_name), do: own_name_text(Path.rootname(Path.basename(file_name)))
+
+  @doc """
+  What a title read on its own calls its video, like `own_name/1` for text
+  that isn't a file name (its dots stay: `"Mr. Robot"`).
+  """
+  @spec own_name_text(String.t()) :: String.t()
+  def own_name_text(text) do
+    case text |> named() |> String.trim() do
+      "" -> text
+      name -> name
+    end
+  end
+
+  defp named(stem) do
     {_, untagged} = take_tmdb_tag(stem)
     text = untagged |> strip_tags() |> separators()
 
@@ -65,17 +123,7 @@ defmodule Cinema.Parse do
         _ -> String.length(text)
       end
 
-    text
-    |> String.slice(0, cut)
-    |> drop_leading_title(title_name)
-    |> String.replace(~r/^[\s\-_.]*(?:\(?(?:19|20)\d{2}\)?(?![\p{L}\p{N}]))?/u, "")
-    |> String.trim()
-    |> String.trim_trailing("-")
-    |> String.trim()
-    |> case do
-      "" -> stem
-      title -> title
-    end
+    String.slice(text, 0, cut)
   end
 
   defp drop_leading_title(text, title) when title in [nil, ""], do: text
@@ -355,12 +403,18 @@ defmodule Cinema.Parse do
   end
 
   # The year that ends the title: the last plausible one after the start
-  # ("2001 A Space Odyssey 1968" is from 1968; "1917" alone is a title).
+  # ("2001 A Space Odyssey 1968" is from 1968; "1917" alone is a title). A
+  # range is its first year: a show that ran "2019-2023" began in 2019.
   defp year(text, markers) do
     first_marker = markers |> Enum.map(& &1.at) |> Enum.min(fn -> String.length(text) + 1 end)
     max_year = Date.utc_today().year + 2
 
+    range_ends =
+      Regex.scan(~r/(?:19|20)\d{2}\s*[-–—]\s*((?:19|20)\d{2})/u, text, return: :index)
+      |> MapSet.new(fn [_whole, {start, _len}] -> start end)
+
     Regex.scan(~r/(?<![\p{L}\p{N}])\(?((?:19|20)\d{2})\)?(?![\p{L}\p{N}])/u, text, return: :index)
+    |> Enum.reject(fn [_whole, {start, _len}] -> start in range_ends end)
     |> Enum.map(fn [whole, y] -> {int(text, y), at(text, whole)} end)
     |> Enum.filter(fn {y, at} -> y in 1888..max_year and at > 0 and at <= first_marker end)
     |> List.last()

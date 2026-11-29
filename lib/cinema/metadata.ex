@@ -6,7 +6,9 @@ defmodule Cinema.Metadata do
   been made is the API called, and its response is stored before it's
   returned. So a title imported again, a page reopened or a new feature
   reading old data never touches the network. `force: true` (Fix match,
-  Refresh metadata) asks the API again and replaces what's stored.
+  Refresh metadata) asks the API again and replaces what's stored;
+  `refetch_if:` does so only when the stored answer is one worth asking
+  again (a typed search that found nothing).
 
   Images work the same way, as files in `metadata/images/<size>/`.
   """
@@ -17,14 +19,22 @@ defmodule Cinema.Metadata do
 
   @type result :: {:ok, term} | {:error, :not_found | :no_token | term}
 
-  @doc "The response to `path` with `params` from `source`, stored or fetched."
+  @doc """
+  The response to `path` with `params` from `source`, stored or fetched.
+  `refetch_if: fun` asks the API again when `fun` is true for the stored
+  result (a search that found nothing may find something now).
+  """
   @spec get(String.t(), String.t(), map, keyword) :: result
   def get(source, path, params \\ %{}, opts \\ []) do
     params = normalize(params)
     key = key(source, path, params)
+    refetch? = opts[:refetch_if] || fn _ -> false end
 
-    case !opts[:force] && MetaRepo.get_by(ApiResponse, key: key) do
-      %ApiResponse{} = row -> decode(row)
+    with %ApiResponse{} = row <- !opts[:force] && MetaRepo.get_by(ApiResponse, key: key),
+         result = decode(row),
+         false <- refetch?.(result) do
+      result
+    else
       _ -> fetch(source, path, params, key)
     end
   end

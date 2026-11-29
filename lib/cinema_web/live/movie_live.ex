@@ -1,10 +1,11 @@
 defmodule CinemaWeb.MovieLive do
   @moduledoc """
   A movie: the player on a black band, then the movie set like a poster:
-  credits, the title large with its year, what it's about, its details, the
-  cast, extras and files. `?version=<id>` plays one of its versions (the
-  best one otherwise, or the one picked before); `?extra=<id>` plays one of
-  its extras instead (without recording progress).
+  the title large with its year, runtime and rating, what it's about, its
+  details, the credits with the cast, extras and files. `?version=<id>`
+  plays one of its versions (the best one otherwise, or the one picked
+  before); `?extra=<id>` plays one of its extras instead (without
+  recording progress).
   """
   use CinemaWeb, :live_view
 
@@ -233,22 +234,13 @@ defmodule CinemaWeb.MovieLive do
         item={@item}
       />
 
-      <dl class="credits">
-        <.credit label="Directed by" people={crew(@movie, ["Director"])} />
-        <.credit
-          label="Written by"
-          people={crew(@movie, ~w(Screenplay Writer Story Novel Characters))}
-        />
-        <.credit label="Music by" people={crew(@movie, ["Original Music Composer"])} />
-        <div :if={@movie.cast != []} class="credits__group credits__group--wide">
-          <dt>Starring</dt>
-          <dd :for={person <- Enum.take(@movie.cast, 8)}>{person["name"]}</dd>
-        </div>
-      </dl>
-
       <div class="masthead">
         <h1 class="display">{@movie.title}</h1>
-        <p class="masthead__end"><span class="masthead__year">{short_year(@movie.year)}</span></p>
+        <p class="masthead__end">
+          <span :if={@movie.year} class="masthead__year">{@movie.year}</span>
+          <span :if={@movie.runtime}>{runtime(@movie.runtime)}</span>
+          <span :if={@movie.certification not in [nil, ""]}>{@movie.certification}</span>
+        </p>
       </div>
 
       <section :if={@extra} class="now split">
@@ -298,11 +290,15 @@ defmodule CinemaWeb.MovieLive do
               versions={@files.versions}
               current={@file}
             />
-            <button type="button" class="button" phx-click="fix">Fix match</button>
-            <button type="button" class="button" phx-click="refresh">Refresh information</button>
+          </div>
+          <div class="actions actions--quiet">
+            <button type="button" class="link-button" phx-click="fix">Fix match</button>
+            <button type="button" class="link-button" phx-click="refresh">
+              Refresh information
+            </button>
             <button
               type="button"
-              class="button"
+              class="link-button"
               phx-click="remove"
               data-confirm={"Move #{@movie.title} and all its files to the trash?"}
             >
@@ -311,9 +307,6 @@ defmodule CinemaWeb.MovieLive do
           </div>
         </div>
         <dl class="pane about__specs cells">
-          <.cell label="Year" value={@movie.year} />
-          <.cell label="Runtime" value={runtime(@movie.runtime)} />
-          <.cell label="Rated" value={@movie.certification} />
           <.cell
             label="Score"
             value={
@@ -344,14 +337,16 @@ defmodule CinemaWeb.MovieLive do
         title={@movie}
       />
 
-      <section :if={@movie.cast != []} class="section">
-        <h2 class="section__head">Cast</h2>
-        <ul class="cast">
-          <li :for={person <- @movie.cast}>
-            <p class="cast__name">{person["name"]}</p>
-            <p class="small muted">{person["character"]}</p>
-          </li>
-        </ul>
+      <section
+        :if={credits(@movie) != [] or @movie.cast != []}
+        class="section"
+        aria-labelledby="credits"
+      >
+        <h2 id="credits" class="section__head">Credits</h2>
+        <dl class="credits">
+          <.credit :for={{label, people} <- credits(@movie)} label={label} people={people} />
+          <.cast :if={@movie.cast != []} people={@movie.cast} />
+        </dl>
       </section>
 
       <section :if={@files.extras != []} class="section">
@@ -422,7 +417,7 @@ defmodule CinemaWeb.MovieLive do
   def extra_link(assigns) do
     ~H"""
     <span :if={@playing && @playing.id == @extra.id}>
-      <strong>{@extra.title}</strong> <span class="tag">Playing</span>
+      <strong>{@extra.title}</strong> <span class="tag tag--here">Playing</span>
     </span>
     <.link :if={!(@playing && @playing.id == @extra.id)} patch={@to}>{@extra.title}</.link>
     """
@@ -438,19 +433,37 @@ defmodule CinemaWeb.MovieLive do
   defp version_link(assigns) do
     ~H"""
     <span :if={@playing} class="video__path">{@file.path}</span>
-    <span :if={@playing and @tag} class="tag">Playing</span>
+    <span :if={@playing and @tag} class="tag tag--here">Playing</span>
     <.link :if={!@playing} patch={@to} class="video__path">{@file.path}</.link>
     """
   end
 
+  @doc "A job in the credits: its label over the people who did it."
   attr :label, :string, required: true
   attr :people, :list, required: true
 
-  defp credit(assigns) do
+  def credit(assigns) do
     ~H"""
     <div :if={@people != []} class="credits__group">
       <dt>{@label}</dt>
       <dd :for={person <- @people}>{person["name"]}</dd>
+    </div>
+    """
+  end
+
+  @doc "The cast in the credits: each name with the character under it."
+  attr :people, :list, required: true
+
+  def cast(assigns) do
+    ~H"""
+    <div class="credits__group credits__group--cast">
+      <dt>Cast</dt>
+      <dd :for={person <- @people}>
+        {person["name"]}
+        <span :if={person["character"] not in [nil, ""]} class="small muted">
+          {person["character"]}
+        </span>
+      </dd>
     </div>
     """
   end
@@ -465,6 +478,18 @@ defmodule CinemaWeb.MovieLive do
       <dd>{@value}</dd>
     </div>
     """
+  end
+
+  # The jobs the credits name, each with the people who did it; jobs no one
+  # is listed for are left out.
+  defp credits(movie) do
+    [
+      {"Directed by", ["Director"]},
+      {"Written by", ~w(Screenplay Writer Story Novel Characters)},
+      {"Music by", ["Original Music Composer"]}
+    ]
+    |> Enum.map(fn {label, jobs} -> {label, crew(movie, jobs)} end)
+    |> Enum.reject(fn {_label, people} -> people == [] end)
   end
 
   defp crew(movie, jobs),

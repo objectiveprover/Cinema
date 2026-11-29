@@ -358,6 +358,44 @@ defmodule Cinema.Import do
       when decision in ~w(replace keep_both discard),
       do: restart(item, %{decision: decision})
 
+  @doc """
+  Moves a held release into another library's inbox, for one dropped in
+  the wrong one (a movie in a TV library's), and imports it there at once.
+  Here it's discarded. Returns the new item.
+  """
+  def move_to_library(%Item{} = item, %Cinema.Libraries.Library{} = target) do
+    item = Repo.preload(item, :library)
+
+    cond do
+      item.status not in Item.held() ->
+        {:error, "Only a release waiting for you can be moved."}
+
+      item.library_id == target.id ->
+        {:error, "It's already in #{target.name}."}
+
+      true ->
+        inbox = Cinema.Libraries.inbox(target)
+        from = Path.join(Cinema.Libraries.inbox(item.library), item.inbox_path)
+        to = Cinema.FS.free_path(inbox, item.inbox_path)
+
+        case Cinema.FS.move_any(from, to) do
+          :ok ->
+            item
+            |> Ecto.Changeset.change(
+              status: "discarded",
+              message: "Moved to the #{target.name} inbox."
+            )
+            |> Repo.update!()
+
+            files = Cinema.Import.Release.files(to, inbox)
+            enqueue_release(target, Path.basename(to), Cinema.Import.Release.fingerprint(files))
+
+          {:error, reason} ->
+            {:error, "Couldn't move it to the #{target.name} inbox: #{inspect(reason)}"}
+        end
+    end
+  end
+
   defp restart(item, changes) do
     item
     |> Ecto.Changeset.change(Map.merge(%{status: "waiting", message: nil}, changes))
@@ -365,22 +403,49 @@ defmodule Cinema.Import do
     |> enqueue()
   end
 
-  @doc "Searches TMDB (stored searches first) for the user to pick a title."
+  @doc """
+  Searches TMDB for the user to pick a title, best first. `year` is a
+  number or the text of a Year field (anything but a plausible year is
+  ignored). A stored search that found nothing is asked again, and a year
+  that hides everything is dropped (it still ranks).
+  """
   def search(kind, query, year \\ nil)
   def search(_kind, query, _year) when query in [nil, ""], do: {:ok, []}
 
   def search(kind, query, year) do
-    result =
-      if kind == "shows", do: TMDB.search_tv(query, year), else: TMDB.search_movie(query, year)
+    year = parse_year(year)
 
-    case result do
-      {:ok, %{"results" => results}} ->
-        {:ok, results |> Enum.map(&Match.candidate/1) |> Match.rank_search(query, year)}
+    with {:ok, results} <- tmdb_search(kind, query, year, refetch_if: &empty_results?/1),
+         do: {:ok, results |> Enum.map(&Match.candidate/1) |> Match.rank_search(query, year)}
+  end
 
-      error ->
-        Cinema.Import.Run.tmdb_error(error)
+  @doc """
+  The raw results of a TMDB search for movies or shows (`kind`), stored
+  searches first; when `year` filters out everything, all years. Errors
+  come as a message for the user.
+  """
+  def tmdb_search(kind, query, year, opts \\ []) do
+    request = if kind == "shows", do: &TMDB.search_tv/3, else: &TMDB.search_movie/3
+
+    case request.(query, year, opts) do
+      {:ok, %{"results" => []}} when year != nil -> tmdb_search(kind, query, nil, opts)
+      {:ok, %{"results" => results}} -> {:ok, results}
+      error -> Cinema.Import.Run.tmdb_error(error)
     end
   end
+
+  defp empty_results?(result), do: match?({:ok, %{"results" => []}}, result)
+
+  defp parse_year(year) when is_integer(year) and year in 1880..2100, do: year
+
+  defp parse_year(text) when is_binary(text) do
+    case Integer.parse(String.trim(text)) do
+      {year, ""} -> parse_year(year)
+      _ -> nil
+    end
+  end
+
+  defp parse_year(_), do: nil
 
   @doc "Looks at the inboxes now."
   def scan_now, do: Cinema.Import.Scanner.check()

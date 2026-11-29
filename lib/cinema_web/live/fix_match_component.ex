@@ -24,16 +24,13 @@ defmodule CinemaWeb.FixMatchComponent do
   def handle_event("search", %{"query" => query, "year" => year}, socket) do
     kind = if match?(%Movie{}, socket.assigns.title), do: "movies", else: "shows"
 
-    year =
-      case Integer.parse(year) do
-        {y, ""} -> y
-        _ -> nil
+    {results, error} =
+      case Import.search(kind, String.trim(query), year) do
+        {:ok, results} -> {Enum.take(results, 8), nil}
+        {:error, message} -> {nil, message}
       end
 
-    case Import.search(kind, String.trim(query), year) do
-      {:ok, results} -> {:noreply, assign(socket, :results, Enum.take(results, 8))}
-      {:error, message} -> {:noreply, assign(socket, :error, message)}
-    end
+    {:noreply, assign(socket, results: results, error: error)}
   end
 
   def handle_event("use", %{"tmdb_id" => tmdb_id}, socket) do

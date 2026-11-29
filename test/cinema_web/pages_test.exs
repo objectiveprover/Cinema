@@ -62,7 +62,7 @@ defmodule CinemaWeb.PagesTest do
     test "a movie page shows the movie and marks it watched", %{conn: conn, alien: alien} do
       {:ok, view, html} = live(conn, ~p"/movies/#{alien.id}")
       assert html =~ "Alien"
-      assert html =~ "/79"
+      assert html =~ ~s(class="masthead__year">1979<)
       assert html =~ "Director 348"
       assert html =~ "Imported as Alien.1979.mkv"
 
@@ -118,6 +118,36 @@ defmodule CinemaWeb.PagesTest do
       html = view |> element("#show-edit button", "Choose another title") |> render_click()
       assert html =~ ~s(id="show-fix")
       assert has_element?(view, "#fix-match form")
+    end
+
+    test "an extra's Edit matches it with a missing episode", %{conn: conn, dark: dark} do
+      drop("TV Shows", [
+        {"Dark More/Dark.S01E03.mkv", :video},
+        {"Dark More/Featurettes/Making Of.mkv", :video}
+      ])
+
+      %{status: "done"} = import!("TV Shows", "Dark More")
+      {:ok, view, _} = live(conn, ~p"/shows/#{dark.id}/s/1/e/1")
+
+      html = view |> element("button[phx-click=edit_extra]", "Edit") |> render_click()
+      assert html =~ ~s(id="extra-edit")
+      assert html =~ "Match with a missing episode"
+
+      # Only episodes without a video, Specials first.
+      choices = view |> element("#extra-match-form") |> render()
+      assert choices =~ "Specials"
+      assert choices =~ "S00E01"
+      assert choices =~ "S02E02"
+      refute choices =~ "S01E01"
+      assert :binary.match(choices, "S00E01") < :binary.match(choices, "S02E01")
+
+      special = Catalog.episode(dark.id, 0, 1)
+      html = view |> form("#extra-match-form", %{episode: special.id}) |> render_submit()
+
+      assert html =~ "Making Of is now S00E01"
+      refute html =~ ~s(id="extra-edit")
+      assert Catalog.show_extras(dark) == []
+      assert [_] = Repo.preload(special, :files, force: true).files
     end
 
     test "fix match from a movie page", %{conn: conn} do

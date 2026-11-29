@@ -2,8 +2,10 @@ defmodule Cinema.Import.Run do
   @moduledoc """
   Imports one release from an inbox.
 
-  1. Lists and classifies its files (`Cinema.Import.Release`), and pairs
-     every subtitle with a video or extra of the release.
+  1. Lists and classifies its files (`Cinema.Import.Release`), probes the
+     videos and extras (the title stored inside a file helps match it and
+     name an extra), and pairs every subtitle with a video or extra of the
+     release.
   2. Matches every main video to a title; if any can't be matched, the whole
      release waits in the inbox for the user (`needs_match`). Videos the
      user marked as extras skip this and belong to the title they chose.
@@ -12,8 +14,8 @@ defmodule Cinema.Import.Run do
      TMDB again, once per title, before giving up.
   4. Waits for the user if a subtitle's video can't be told (subtitles are
      never thrown away).
-  5. Probes the videos and looks for duplicates already in the library; if
-     there are some, the release waits for a decision (`duplicate`).
+  5. Looks for duplicates already in the library; if there are some, the
+     release waits for a decision (`duplicate`).
   6. Moves videos, subtitles and extras into the library, recording each
      file's original name, and sends everything else to the trash.
 
@@ -89,6 +91,8 @@ defmodule Cinema.Import.Run do
     do: if(File.exists?(root), do: :ok, else: {:gone, "It's no longer in the inbox."})
 
   defp import_videos(ctx, parts) do
+    parts = probe_files(parts)
+
     {paired, ambiguous} =
       Release.pair_subtitles(
         parts.subtitle,
@@ -102,7 +106,6 @@ defmodule Cinema.Import.Run do
            {:ok, assigned} <- resolve_all(ctx, matched, titles),
            :ok <- subtitles_settled(ctx, assigned, ambiguous),
            {main, owned} = split_extras(assigned),
-           main = probe_all(main),
            {:ok, plan} <- check_duplicates(ctx, main) do
         apply_plan(ctx, parts, Map.merge(plan, %{owned: owned, subtitles: paired}), titles)
       end
@@ -171,7 +174,8 @@ defmodule Cinema.Import.Run do
         "type" => "video",
         "path" => video.rel,
         "size" => video[:size],
-        "guess" => guess_info(guess)
+        "guess" => guess_info(guess),
+        "embedded_title" => embedded_title(video)
       },
       extra
     )
@@ -224,7 +228,8 @@ defmodule Cinema.Import.Run do
     {:ok,
      Map.merge(owner_key(title), %{
        extra: kind,
-       extra_title: m[:title] || Parse.extra_title(video.rel, title_name(title)),
+       extra_title:
+         m[:title] || Parse.extra_title(video.rel, title_name(title), embedded_title(video)),
        season: m[:season]
      })}
   end
@@ -366,18 +371,25 @@ defmodule Cinema.Import.Run do
     end
   end
 
-  defp probe_all(assigned) do
-    Enum.map(assigned, fn {video, a} ->
-      case Probe.run(video.abs) do
-        {:ok, probe} ->
-          {Map.put(video, :probe, probe), a}
-
-        {:error, reason} ->
-          Logger.warning("can't probe #{video.rel}: #{reason}")
-          {Map.put(video, :probe, nil), a}
-      end
-    end)
+  # Every video and extra once, before matching.
+  defp probe_files(parts) do
+    probed = fn files -> Enum.map(files, &Map.put(&1, :probe, probe(&1))) end
+    %{parts | video: probed.(parts.video), extra: probed.(parts.extra)}
   end
+
+  defp probe(file) do
+    case Probe.run(file.abs) do
+      {:ok, probe} ->
+        probe
+
+      {:error, reason} ->
+        Logger.warning("can't probe #{file.rel}: #{reason}")
+        nil
+    end
+  end
+
+  @doc "The title stored inside a probed video, if any."
+  def embedded_title(file), do: get_in(file, [:probe, :title])
 
   # ---- A release of subtitles alone --------------------------------------------
 
@@ -755,7 +767,9 @@ defmodule Cinema.Import.Run do
       season = if a[:show], do: if(extra[:owner], do: a.season, else: extra.guess.season)
 
       name =
-        if extra[:owner], do: a.extra_title, else: Parse.extra_title(extra.rel, title_name(title))
+        if extra[:owner],
+          do: a.extra_title,
+          else: Parse.extra_title(extra.rel, title_name(title), embedded_title(extra))
 
       dir = Path.join(ctx.kind.extras_dir(title, season), Naming.extra_dir(extra.extra_kind))
       ext = String.downcase(Path.extname(extra.rel))
@@ -775,13 +789,7 @@ defmodule Cinema.Import.Run do
           title: name
         }
 
-        probe =
-          case Probe.run(Path.join(ctx.library_dir, dest)) do
-            {:ok, p} -> p
-            _ -> nil
-          end
-
-        file = insert_file(ctx, Map.put(extra, :probe, probe), dest, fields, [])
+        file = insert_file(ctx, extra, dest, fields, [])
 
         taken =
           place_subtitles(

@@ -40,6 +40,8 @@ defmodule Cinema.ParseTest do
     {"Dark/Staffel 3/Episode 4.mkv", title: "Dark", season: 3, episodes: [4]},
     {"Doctor Who/Specials/Doctor.Who.S00E05.mkv", title: "Doctor Who", season: 0, episodes: [5]},
     {"Show/Specials/The Special One.mkv", title: "Show", season: 0, episodes: []},
+    {"Kojak (1973)/Season 0/Movie - Kojak 1987 (The Price of Justice).mp4",
+     title: "Kojak", year: 1973, season: 0, episodes: [], absolute: nil},
     {"S.W.A.T.2017.S01E01.1080p.mkv", title: "S W A T", year: 2017, season: 1, episodes: [1]},
     {"The.Office.US.S05E01.mkv", title: "The Office US", season: 5, episodes: [1]}
   ]
@@ -52,7 +54,12 @@ defmodule Cinema.ParseTest do
     {"Lost.Season.1-6.DVDRip/Lost Season 4/Lost - 4x05 - The Constant.avi",
      title: "Lost", season: 4, episodes: [5]},
     {"Some Show/Some.Show.S02.720p/some.show.s02e09.mkv",
-     title: "some show", season: 2, episodes: [9]}
+     title: "some show", season: 2, episodes: [9]},
+    # A range of years is when the show began.
+    {"Creepshow 2019-2023 [S01-04]/S01/Creepshow_S01E01 [1080p.WEB-DL.H265-FT] [ENG-Lektor PL] [Alusia].mkv",
+     title: "Creepshow", year: 2019, season: 1, episodes: [1]},
+    {"Dark (2017–2020)/Season 2/Dark.S02E03.mkv", title: "Dark", year: 2017, season: 2},
+    {"The.Wire.2002-2008.S03E01.mkv", title: "The Wire", year: 2002, season: 3}
   ]
 
   @anime [
@@ -110,12 +117,39 @@ defmodule Cinema.ParseTest do
     {"1080p.mkv", "Heat", "1080p"}
   ]
 
+  test "a file's own name" do
+    assert Parse.own_name("Kojak (1973)/Season 0/Movie - Kojak 1987 (The Price of Justice).mp4") ==
+             "Movie - Kojak 1987 (The Price of Justice)"
+
+    assert Parse.own_name("Kojak.The.Price.of.Justice.1987.1080p.WEB-DL.mkv") ==
+             "Kojak The Price of Justice 1987"
+
+    assert Parse.own_name("1080p.mkv") == "1080p"
+  end
+
   for {name, owner, expected} <- @extra_titles do
     @name name
     @owner owner
     @expected expected
     test "extra title: #{name}" do
       assert Parse.extra_title(@name, @owner) == @expected
+    end
+  end
+
+  describe "a title stored inside a file" do
+    test "is read like a file name, keeping its dots" do
+      assert %{title: "Kojak", season: 1, episodes: [2]} =
+               Parse.guess_text("Kojak - S01E02 - Close Cover")
+
+      assert %{title: "Mr. Robot", year: 2015} = Parse.guess_text("Mr. Robot (2015)")
+      assert Parse.own_name_text("Mr. Robot 1080p") == "Mr. Robot"
+      assert Parse.own_name_text("1080p") == "1080p"
+    end
+
+    test "names an extra when it leaves something, else the file name does" do
+      assert Parse.extra_title("Extras/t01.mkv", "Heat", "Heat - Making Of") == "Making Of"
+      assert Parse.extra_title("Extras/Making Of.mkv", "Heat", "Heat") == "Making Of"
+      assert Parse.extra_title("Extras/Making Of.mkv", "Heat", nil) == "Making Of"
     end
   end
 end

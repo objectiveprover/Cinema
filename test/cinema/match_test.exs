@@ -120,6 +120,75 @@ defmodule Cinema.MatchTest do
     assert Match.absolute_to_episode(0, order) == nil
   end
 
+  describe "episode by name" do
+    defp ep(number, name, year \\ 1990),
+      do: %{episode_number: number, name: name, air_date: Date.new!(year, 1, 1)}
+
+    defp specials,
+      do: [
+        ep(1, "Kojak: The Belarus File", 1985),
+        ep(2, "Kojak: The Price of Justice", 1987),
+        ep(3, "Kojak: Ariana", 1989)
+      ]
+
+    defp by_name(name, episodes \\ specials(), shows \\ ["Kojak"]) do
+      case Match.episode_by_name(name, episodes, shows) do
+        {:ok, episode} -> episode.episode_number
+        {:ambiguous, tied} -> {:ambiguous, Enum.map(tied, & &1.episode_number)}
+        :none -> :none
+      end
+    end
+
+    test "a TV movie named after the show, with or without the show and year" do
+      assert by_name("Movie - Kojak 1987 (The Price of Justice)") == 2
+      assert by_name("Kojak - The Price of Justice (1987)") == 2
+      assert by_name("The Price of Justice") == 2
+      assert by_name("Price of Justice") == 2
+      assert by_name("Movie - Kojak 1989 (Ariana)") == 3
+    end
+
+    test "an episode named without the show" do
+      episodes = [ep(1, "The Price of Justice"), ep(2, "Ariana")]
+      assert by_name("Movie - Kojak 1987 (The Price of Justice)", episodes) == 1
+      assert by_name("Ariana", episodes) == 2
+    end
+
+    test "a short name counts only when it's all the name says" do
+      assert by_name("Kojak - Ariana (Uncut Version)") == :none
+      assert by_name("Ariana") == 3
+    end
+
+    test "the show's name alone only matches itself" do
+      episodes = [ep(1, "Doctor Who", 1996), ep(2, "The Day of the Doctor", 2013)]
+      shows = ["Doctor Who"]
+      assert by_name("Doctor Who - Some Other Special", episodes, shows) == :none
+      assert by_name("Doctor Who (1996)", episodes, shows) == 1
+
+      assert by_name("Doctor Who - The Day of the Doctor - 50th Anniversary", episodes, shows) ==
+               2
+    end
+
+    test "a name in the show's name is still found" do
+      episodes = [ep(1, "The Price of Justice")]
+      assert by_name("The Price of Justice", episodes, ["Justice"]) == 1
+      assert by_name("Justice - The Price of Justice", episodes, ["Justice"]) == 1
+    end
+
+    test "the longest name held wins, and the year settles a tie" do
+      episodes = [ep(1, "Christmas Special", 2005), ep(2, "Christmas Special", 2006)]
+      assert by_name("Show - Christmas Special 2006", episodes, ["Show"]) == 2
+      assert by_name("Show - Christmas Special", episodes, ["Show"]) == {:ambiguous, [1, 2]}
+
+      episodes = [ep(1, "Of Justice"), ep(2, "The Price of Justice")]
+      assert by_name("Kojak - The Price of Justice - Extended Cut", episodes) == 2
+    end
+
+    test "nothing alike" do
+      assert by_name("a7f9e2c1") == :none
+      assert by_name("Ariana", [ep(1, nil)]) == :none
+    end
+  end
+
   test "candidate from a search result" do
     assert %Candidate{tmdb_id: 1, title: "Dark", year: 2017} =
              Match.candidate(%{"id" => 1, "name" => "Dark", "first_air_date" => "2017-12-01"})

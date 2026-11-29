@@ -1,7 +1,7 @@
 defmodule CinemaWeb.HomeLive do
   @moduledoc """
-  Home: a band split in two (shows to continue on the left, movies to watch
-  on the right), then each library's newest titles in the Home order.
+  Home: shows to continue (their stills, four to a row), movies to watch,
+  then each library's newest titles in the Home order.
   """
   use CinemaWeb, :live_view
 
@@ -70,38 +70,36 @@ defmodule CinemaWeb.HomeLive do
 
       <h1 :if={not @empty?} class="visually-hidden">Home</h1>
 
-      <div :if={not @empty?} class="split">
-        <section class="pane" aria-labelledby="continue">
-          <h2 id="continue" class="section__head">Continue watching</h2>
-          <p :if={@continue == []} class="muted">
-            Shows you start watching appear here, at the episode to watch next.
-          </p>
-          <.link :for={entry <- @continue} navigate={episode_href(entry)} class="continue">
+      <section :if={not @empty?} class="section" aria-labelledby="continue">
+        <h2 id="continue" class="section__head">Continue watching</h2>
+        <p :if={@continue == []} class="muted">
+          Shows you start watching appear here, at the episode to watch next.
+        </p>
+        <div :if={@continue != []} class="tiles tiles--wide">
+          <.link :for={entry <- @continue} navigate={episode_href(entry)} class="tile continue">
             <.art
               path={entry.episode.still_path || entry.show.backdrop_path}
               size="w780"
               shape={:wide}
+              progress={entry.progress}
             />
-            <div>
-              <p class="continue__show">{entry.show.name}</p>
-              <p class="continue__episode">
-                <span class="num">{code(entry.episode.season_number, [entry.episode.episode_number])}</span>
-                <span :if={entry.episode.name}> · {entry.episode.name}</span>
-              </p>
-              <.progress :if={entry.progress} progress={entry.progress} />
-              <p :if={!entry.progress} class="small muted">Next episode</p>
-            </div>
+            <p class="tile__title continue__show">{entry.show.name}</p>
+            <p class="continue__episode">
+              <span class="num">{code(entry.episode.season_number, [entry.episode.episode_number])}</span>
+              <span :if={entry.episode.name}> · {entry.episode.name}</span>
+            </p>
+            <p :if={!entry.progress} class="tile__meta">Next episode</p>
           </.link>
-        </section>
+        </div>
+      </section>
 
-        <section class="pane" aria-labelledby="to-watch">
-          <h2 id="to-watch" class="section__head">Movies to watch</h2>
-          <p :if={@movies == []} class="muted">Movies you haven't watched appear here.</p>
-          <div :if={@movies != []} class="tiles tiles--3">
-            <.tile :for={pick <- @movies} title={pick.movie} progress={pick.progress} />
-          </div>
-        </section>
-      </div>
+      <section :if={not @empty?} class="section" aria-labelledby="to-watch">
+        <h2 id="to-watch" class="section__head">Movies to watch</h2>
+        <p :if={@movies == []} class="muted">Movies you haven't watched appear here.</p>
+        <div :if={@movies != []} class="tiles">
+          <.tile :for={pick <- @movies} title={pick.movie} progress={pick.progress} />
+        </div>
+      </section>
 
       <section :for={section <- @sections} :if={section.total > 0} class="section">
         <div class="section__head">

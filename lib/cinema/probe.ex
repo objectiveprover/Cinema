@@ -2,8 +2,9 @@ defmodule Cinema.Probe do
   @moduledoc "What's inside a video file, from ffprobe."
 
   @doc """
-  Probes `path`. Returns a summary (duration, the video stream, audio and
-  subtitle tracks) and ffprobe's full output under `:raw`.
+  Probes `path`. Returns a summary (duration, the title stored in the file,
+  the video stream, audio and subtitle tracks) and ffprobe's full output
+  under `:raw`.
   """
   def run(path) do
     args = ~w(-v error -print_format json -show_format -show_streams) ++ [path]
@@ -30,11 +31,23 @@ defmodule Cinema.Probe do
 
     %{
       duration: duration(raw, video),
+      title: title(raw),
       video: video && video_info(video),
       audio: for(s <- streams, s["codec_type"] == "audio", do: track(s)),
       subtitles: for(s <- streams, s["codec_type"] == "subtitle", do: track(s)),
       raw: raw
     }
+  end
+
+  # The container's title (Matroska's segment title, MP4's ©nam), as some
+  # files name their episode or film; the tag's case varies by muxer.
+  defp title(raw) do
+    (get_in(raw, ["format", "tags"]) || %{})
+    |> Enum.find_value(fn {k, v} -> String.downcase(k) == "title" && v end)
+    |> case do
+      text when is_binary(text) -> if String.trim(text) != "", do: String.trim(text)
+      _ -> nil
+    end
   end
 
   # The video's own length: some files run on past it (an audio track

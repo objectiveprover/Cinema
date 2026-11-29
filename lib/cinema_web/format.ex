@@ -28,10 +28,6 @@ defmodule CinemaWeb.Format do
 
   def pad(n), do: n |> to_string() |> String.pad_leading(2, "0")
 
-  @doc "The last two digits of a year: `/95`."
-  def short_year(nil), do: nil
-  def short_year(y), do: "/" <> (y |> rem(100) |> pad())
-
   @doc "A date as `15 Dec 1995`."
   def date(nil), do: nil
   def date(%Date{} = d), do: Calendar.strftime(d, "%-d %b %Y")

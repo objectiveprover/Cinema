@@ -130,6 +130,34 @@ defmodule Cinema.ImportTest do
       assert Enum.map(double.episodes, & &1.episode_number) |> Enum.sort() == [2, 3]
     end
 
+    test "a pack named with the years the show ran is matched by its first year" do
+      pack = "Dark 2017-2020 [S01-02]"
+
+      drop("TV Shows", [
+        {"#{pack}/S01/Dark_S01E01 [1080p.WEB-DL.H265-FT] [Grp].mkv", :video},
+        {"#{pack}/S02/Dark_S02E01 [1080p.WEB-DL.H265-FT] [Grp].mkv", :video}
+      ])
+
+      item = import!("TV Shows", pack)
+      assert item.status == "done", inspect(Map.take(item, [:status, :message, :files]))
+
+      assert library_files("TV Shows") == [
+               "Dark (2017) {tmdb-70523}/Season 01/Dark (2017) - S01E01 - Title 1x1.mkv",
+               "Dark (2017) {tmdb-70523}/Season 02/Dark (2017) - S02E01 - Title 2x1.mkv"
+             ]
+    end
+
+    test "a lone show that doesn't quite match isn't called one of many" do
+      drop("TV Shows", [{"Attack on Titan (2020)/Attack.on.Titan.S01E01.mkv", :video}])
+      item = import!("TV Shows", "Attack on Titan (2020)")
+
+      assert item.status == "needs_match"
+      assert [%{"reason" => reason, "candidates" => [%{"tmdb_id" => 1429}]}] = item.files
+
+      assert reason ==
+               "TMDB has one show for “Attack on Titan (2020)”, but it doesn't quite match."
+    end
+
     test "absolute numbers count through the seasons" do
       drop("TV Shows", [{"[Grp] Attack on Titan - 04 [1080p].mkv", :video}])
       assert %{status: "done"} = import!("TV Shows", "[Grp] Attack on Titan - 04 [1080p].mkv")
@@ -144,6 +172,31 @@ defmodule Cinema.ImportTest do
       assert %{status: "done"} = import!("TV Shows", "[Grp] Detective Conan - 01.mkv")
       assert [path] = library_files("TV Shows")
       assert path =~ "S02E01"
+    end
+
+    test "a special without a number is the episode its name calls by name" do
+      drop("TV Shows", [
+        {"Kojak (1973)/Season 0/Movie - Kojak 1987 (The Price of Justice).mp4", :video},
+        {"Kojak (1973)/Season 0/Movie - Kojak 1989 (Ariana).mp4", :video}
+      ])
+
+      item = import!("TV Shows", "Kojak (1973)")
+      assert item.status == "done", inspect(Map.take(item, [:status, :message, :files]))
+
+      assert library_files("TV Shows") == [
+               "Kojak (1973) {tmdb-90100}/Season 00/Kojak (1973) - S00E02 - Kojak - The Price of Justice.mp4",
+               "Kojak (1973) {tmdb-90100}/Season 00/Kojak (1973) - S00E03 - Kojak - Ariana.mp4"
+             ]
+    end
+
+    test "a special whose name matches no episode is held for the user" do
+      drop("TV Shows", [{"Kojak (1973)/Specials/Movie - Kojak 1990 (None So Blind).mp4", :video}])
+      item = import!("TV Shows", "Kojak (1973)")
+
+      assert item.status == "needs_match"
+      assert [%{"status" => "unmatched", "season" => 0, "reason" => reason} = file] = item.files
+      assert reason == "The name doesn't say which episode of season 0 this is."
+      refute file["not_listed"]
     end
 
     test "an episode TMDB doesn't list is held for the user" do
@@ -349,6 +402,74 @@ defmodule Cinema.ImportTest do
              ]
     end
 
+    test "an extra matched with a missing special becomes that episode, with its subtitle" do
+      drop("TV Shows", [
+        {"Dark (2017)/Season 0/Beyond the Book - Season Two.mkv", :video},
+        {"Dark (2017)/Season 0/Beyond the Book - Season Two.en.srt", @srt}
+      ])
+
+      item = import!("TV Shows", "Dark (2017)")
+
+      {:ok, item} =
+        Import.choose(
+          Import.get!(item.id),
+          "Dark (2017)/Season 0/Beyond the Book - Season Two.mkv",
+          %{
+            "tmdb_id" => 70_523,
+            "extra" => "featurette",
+            "title" => "Beyond the Book",
+            "season" => "0"
+          }
+        )
+
+      assert %{status: "done"} = Run.run(item)
+      show = Repo.get_by!(Show, tmdb_id: 70_523)
+      extra = Repo.get_by!(MediaFile, role: "extra")
+      special = Cinema.Catalog.episode(show.id, 0, 1)
+
+      assert {:ok, file} = Cinema.Catalog.Manage.extra_to_episode(extra, special)
+
+      assert library_files("TV Shows") == [
+               "Dark (2017) {tmdb-70523}/Season 00/Dark (2017) - S00E01 - Title 0x1.en.srt",
+               "Dark (2017) {tmdb-70523}/Season 00/Dark (2017) - S00E01 - Title 0x1.mkv"
+             ]
+
+      assert %{role: "episode", season_number: 0, extra_kind: nil, title: nil} = file
+      assert [%{id: id}] = Repo.preload(file, :episodes, force: true).episodes
+      assert id == special.id
+      assert [%{language: "en"}] = Repo.all(from s in SubtitleFile, where: s.file_id == ^file.id)
+      assert Cinema.Catalog.show_extras(show) == []
+    end
+
+    test "only an extra of the same show becomes one of its episodes" do
+      drop("TV Shows", [
+        {"Dark (2017)/Dark.S01E01.mkv", :video},
+        {"Dark (2017)/Featurettes/Making Of.mkv", :video}
+      ])
+
+      assert %{status: "done"} = import!("TV Shows", "Dark (2017)")
+      imported!("TV Shows", "Attack.on.Titan.S01E01.mkv")
+
+      dark = Repo.get_by!(Show, tmdb_id: 70_523)
+      titan = Repo.get_by!(Show, tmdb_id: 1429)
+      extra = Repo.get_by!(MediaFile, role: "extra")
+      episode = Repo.get_by!(MediaFile, role: "episode", show_id: dark.id)
+
+      assert {:error, _} =
+               Cinema.Catalog.Manage.extra_to_episode(
+                 extra,
+                 Cinema.Catalog.episode(titan.id, 1, 2)
+               )
+
+      assert {:error, _} =
+               Cinema.Catalog.Manage.extra_to_episode(
+                 episode,
+                 Cinema.Catalog.episode(dark.id, 1, 2)
+               )
+
+      assert Repo.reload!(extra).role == "extra"
+    end
+
     test "an unknown kind isn't stored as a choice" do
       drop("Movies", [{"Heat.mkv", :video}])
       item = import!("Movies", "Heat.mkv")
@@ -514,6 +635,73 @@ defmodule Cinema.ImportTest do
       item = import!("Movies", "Stuff")
       assert item.status == "failed"
       assert item.message =~ "no video"
+    end
+  end
+
+  describe "the title stored inside a video" do
+    test "names the special a file name doesn't" do
+      drop("TV Shows", [{"Kojak (1973)/Season 0/bonus1.mkv", {:titled, "The Price of Justice"}}])
+      item = import!("TV Shows", "Kojak (1973)")
+      assert item.status == "done", inspect(Map.take(item, [:status, :message, :files]))
+
+      assert library_files("TV Shows") == [
+               "Kojak (1973) {tmdb-90100}/Season 00/Kojak (1973) - S00E02 - Kojak - The Price of Justice.mkv"
+             ]
+    end
+
+    test "gives the episode code a file name lacks" do
+      drop("TV Shows", [
+        {"Dark (2017)/Season 1/disc.mkv", {:titled, "Dark - S01E03 - Past and Present"}}
+      ])
+
+      item = import!("TV Shows", "Dark (2017)")
+      assert item.status == "done", inspect(Map.take(item, [:status, :message, :files]))
+      assert [path] = library_files("TV Shows")
+      assert path =~ "Season 01/Dark (2017) - S01E03"
+    end
+
+    test "never overrides what the file name says" do
+      drop("TV Shows", [
+        {"Kojak (1973)/Season 0/Movie - Kojak 1989 (Ariana).mkv",
+         {:titled, "Kojak - S00E02 - The Price of Justice"}}
+      ])
+
+      assert %{status: "done"} = import!("TV Shows", "Kojak (1973)")
+
+      assert library_files("TV Shows") == [
+               "Kojak (1973) {tmdb-90100}/Season 00/Kojak (1973) - S00E03 - Kojak - Ariana.mkv"
+             ]
+    end
+
+    test "finds the movie a disc rip's file name doesn't" do
+      drop("Movies", [{"title_t00.mkv", {:titled, "Heat (1995)"}}])
+      item = import!("Movies", "title_t00.mkv")
+      assert item.status == "done", inspect(Map.take(item, [:status, :message, :files]))
+      assert library_files("Movies") == ["Heat (1995) {tmdb-949}/Heat (1995).mkv"]
+    end
+
+    test "is shown when the video waits for a match" do
+      drop("TV Shows", [
+        {"Kojak (1973)/Specials/Movie - Kojak 1990 (None So Blind).mkv", {:titled, "KOJAK_D3"}}
+      ])
+
+      item = import!("TV Shows", "Kojak (1973)")
+      assert item.status == "needs_match"
+      assert [%{"status" => "unmatched", "embedded_title" => "KOJAK_D3"}] = item.files
+    end
+
+    test "names an extra" do
+      drop("Movies", [
+        {"Heat.1995.1080p/heat.mkv", :video},
+        {"Heat.1995.1080p/Featurettes/t01.mkv", {:titled, "Heat - Making Of"}}
+      ])
+
+      assert %{status: "done"} = import!("Movies", "Heat.1995.1080p")
+
+      assert library_files("Movies") == [
+               "Heat (1995) {tmdb-949}/Featurettes/Making Of.mkv",
+               "Heat (1995) {tmdb-949}/Heat (1995).mkv"
+             ]
     end
   end
 

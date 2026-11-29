@@ -15,8 +15,20 @@ defmodule Cinema.FakeTMDB do
     194 => %{"title" => "Amélie", "original_title" => "Le Fabuleux Destin d'Amélie Poulain", "release_date" => "2001-04-25", "runtime" => 122, "genres" => ["Comedy"]}
   }
 
-  # seasons: %{number => episode count}
+  # seasons: %{number => episode count}; episode_names: %{{season, episode} => name}
   @shows %{
+    # TV movies among the specials, named after the show.
+    90_100 => %{
+      "name" => "Kojak",
+      "original_name" => "Kojak",
+      "first_air_date" => "1973-10-24",
+      "seasons" => %{0 => 3, 1 => 2},
+      "episode_names" => %{
+        {0, 1} => "Kojak: The Belarus File",
+        {0, 2} => "Kojak: The Price of Justice",
+        {0, 3} => "Kojak: Ariana"
+      }
+    },
     70_523 => %{"name" => "Dark", "original_name" => "Dark", "first_air_date" => "2017-12-01", "seasons" => %{0 => 1, 1 => 3, 2 => 2}},
     61_222 => %{"name" => "Dark Matter", "original_name" => "Dark Matter", "first_air_date" => "2015-06-12", "seasons" => %{1 => 2}},
     1429 => %{
@@ -151,7 +163,7 @@ defmodule Cinema.FakeTMDB do
 
       case s["seasons"][n] do
         nil -> nil
-        count -> %{"season_number" => n, "name" => "Season #{n}", "episodes" => Enum.map(1..count//1, &episode(id, n, &1))}
+        count -> %{"season_number" => n, "name" => "Season #{n}", "episodes" => Enum.map(1..count//1, &episode(id, s, n, &1))}
       end
     end)
   end
@@ -159,7 +171,7 @@ defmodule Cinema.FakeTMDB do
   defp route(conn, ["3", "tv", id, "season", n, "episode", e]) do
     with_title(conn, shows(), id, fn id, s ->
       {n, e} = {String.to_integer(n), String.to_integer(e)}
-      if (s["seasons"][n] || 0) >= e, do: episode(id, n, e)
+      if (s["seasons"][n] || 0) >= e, do: episode(id, s, n, e)
     end)
   end
 
@@ -176,11 +188,11 @@ defmodule Cinema.FakeTMDB do
 
   defp route(conn, _), do: not_found(conn)
 
-  defp episode(id, season, e) do
+  defp episode(id, show, season, e) do
     %{
       "season_number" => season,
       "episode_number" => e,
-      "name" => if(e == 2, do: "Episode #{e}", else: "Title #{season}x#{e}"),
+      "name" => (show["episode_names"] || %{})[{season, e}] || if(e == 2, do: "Episode #{e}", else: "Title #{season}x#{e}"),
       "overview" => "Overview #{season}x#{e}",
       "runtime" => 50,
       "air_date" => "2017-12-0#{e}",

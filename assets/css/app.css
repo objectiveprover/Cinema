@@ -1,17 +1,36 @@
 /*
- * Cinema: black ink on warm paper, drawn with one line.
+ * Cinema: black ink on warm paper, set in type.
  *
- * The page is a box drawn in a 1px hairline, laid on one grid of 12
- * columns with no gutters. Content sits in bands stacked one under
- * another; bands divide into panes and cells along the columns, every
- * division the same hairline. A vertical line always lies on a column's
- * left edge (it's the border-left of the cell to its right), so lines in
- * different bands meet. Text sits one padding in from its cell's edge.
+ * Typography carries the hierarchy. Titles are Inter at its Display
+ * optical size, heavy (800-900) and tight; the h1 of a title page ends in a
+ * red square instead of a full stop. Sections are Inter 700 in sentence
+ * case, items Inter 600, running text Inter 400. A monospace (JetBrains
+ * Mono) sets everything that is a label or a figure: labels over values,
+ * buttons, the library list, tags, years, runtimes, episode codes, sizes.
+ * No text is smaller than 14px or lighter than the grey (5:1 on paper):
+ * labels stand apart by face and case, not by size.
  *
- * Headings make the hierarchy by element: h1 the page (very large), h2 a
- * section (uppercase), h3 an item in it, h4 a group within an item
- * (small, bold, uppercase). Labels over values are smaller still and
- * never headings. The interface is monochrome; only artwork has colour.
+ * Controls are drawn, not the browser's: inputs and dropdowns are boxes in
+ * the hairline (in the library's filters, an underline), dropdowns end in a
+ * drawn chevron, checkboxes fill with ink, radios show an ink dot. Where
+ * the browser lets a dropdown's list be styled too, it opens as a sheet
+ * under a heavy rule, the chosen option marked by the red square.
+ *
+ * Bands are either headed from above or, for forms and tables of
+ * settings, headed from the left: the heading in three columns, the rest
+ * in nine.
+ *
+ * Lines structure the page without boxing it, their weight following the
+ * heading they open: the heaviest rule (8px) opens the page's title, a
+ * heavy rule (4px) the nav, every band and every popup, a light rule (2px)
+ * each part of a band (an h3 or h4), and hairlines (1px) divide rows.
+ * There is no frame and almost no vertical line: one grid of 12 columns
+ * with gutters, and whitespace, hold the columns.
+ *
+ * One red, used only for "where you are": the title's stop, the current
+ * library or tab, what is playing, the chosen option in an open dropdown,
+ * and how much has been watched. It never colours text. Only artwork
+ * brings other colour.
  */
 
 @font-face {
@@ -30,32 +49,57 @@
   src: url("/fonts/InterVariable-Italic.woff2") format("woff2");
 }
 
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("/fonts/JetBrainsMono-Regular.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url("/fonts/JetBrainsMono-Medium.woff2") format("woff2");
+}
+
 :root {
-  --paper: #f6f5f1;
-  --ink: #141414;
-  --grey: #65635e; /* secondary text; 5.6:1 on paper */
-  --grey-light: #bfbdb6; /* inactive, missing, placeholders */
-  --wash: #e8e6e0; /* empty artwork */
-  --hover: #ebe9e3; /* a row or cell under the pointer */
+  --paper: #f3f1ec;
+  --ink: #111110;
+  --grey: #67655e; /* secondary text; 5.0:1 on paper */
+  --grey-light: #c5c2ba; /* inactive, missing, progress track */
+  --wash: #e3e0d9; /* empty artwork */
+  --hover: #e9e7e1; /* a choice under the pointer, in a popup */
+  --red: #e2231a; /* where you are; marks only, never text */
 
   --hairline: 1px;
   --line: var(--hairline) solid var(--ink);
+  --rule-title: 8px solid var(--ink); /* opens the page's title (h1) */
+  --rule-band: 4px solid var(--ink); /* opens a band (h2), the nav, a popup */
+  --rule-part: 2px solid var(--ink); /* opens a part of a band (h3, h4) */
 
   --font: "Inter", "Helvetica Neue", Helvetica, Arial, sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 
-  /* Type scale: each heading level a clear step from the next. */
-  --t-label: 0.75rem; /* 12px, uppercase labels over values */
+  /* Type scale: each level a clear step from the next. Nothing is set
+     smaller than 14px; labels stand apart from small text by being mono
+     and uppercase, not by being smaller. */
+  --t-label: 0.875rem; /* 14px mono, uppercase labels, buttons, tags */
+  --t-meta: 0.875rem; /* 14px mono, figures */
   --t-small: 0.875rem; /* 14px */
   --t-body: 1rem; /* 16px */
-  --t-h4: 0.875rem; /* 14px, bold uppercase */
-  --t-h3: 1.25rem; /* 20px */
-  --t-h2: 1.625rem; /* 26px, uppercase */
-  --t-lead: 1.25rem; /* 20px */
-  --t-title: clamp(2.75rem, 5vw, 4.5rem); /* h1 of a list or settings page */
-  --t-display: clamp(3rem, 7vw, 6.5rem); /* h1 of a movie or show */
+  --t-h3: 1.25rem; /* 20px, 600 */
+  --t-h2: clamp(1.5rem, 2.4vw, 2rem); /* 24-32px, 700 */
+  --t-lead: clamp(1.25rem, 1.8vw, 1.5rem); /* 20-24px */
+  --t-title: clamp(2.5rem, 6vw, 5rem); /* h1 of a list or settings page, 800 */
+  --t-display: clamp(3.25rem, 9vw, 8.5rem); /* h1 of a movie or show, 900 */
 
-  --margin: clamp(0.75rem, 3vw, 3rem); /* around the frame */
-  --pad: clamp(1rem, 2.4vw, 2.25rem); /* from a cell's edge to its text */
+  --margin: clamp(1rem, 3.5vw, 3rem); /* around the page */
+  --gutter: clamp(1rem, 2vw, 1.75rem); /* between columns */
+  --band-gap: clamp(2.5rem, 5vw, 4.5rem); /* between bands */
+  --pad: clamp(1rem, 2.4vw, 2rem); /* inside a popup or overlay */
   --space-1: 0.5rem;
   --space-2: 1rem;
   --space-3: 1.5rem;
@@ -74,7 +118,7 @@
 html {
   font-family: var(--font);
   font-size: 100%;
-  font-feature-settings: "cv11", "ss01"; /* single-storey a, open digits */
+  font-optical-sizing: auto; /* Inter's Display cut at large sizes */
   color: var(--ink);
   background: var(--paper);
   -webkit-font-smoothing: antialiased;
@@ -122,7 +166,7 @@ textarea {
 
 :focus-visible {
   outline: 2px solid var(--ink);
-  outline-offset: 2px;
+  outline-offset: 3px;
 }
 
 .visually-hidden {
@@ -139,46 +183,60 @@ textarea {
 h1,
 .title {
   font-size: var(--t-title);
-  font-weight: 500;
-  line-height: 1;
-  letter-spacing: -0.035em;
+  font-weight: 800;
+  line-height: 0.95;
+  letter-spacing: -0.045em;
 }
 
+/* The h1 of a movie or show, ended by a red square on the baseline. */
 .display {
   font-size: var(--t-display);
-  line-height: 0.95;
-  letter-spacing: -0.04em;
+  font-weight: 900;
+  line-height: 0.88;
+  letter-spacing: -0.045em;
+  text-wrap: balance;
+}
+
+.display::after {
+  content: "";
+  display: inline-block;
+  width: 0.17em;
+  height: 0.17em;
+  margin-left: 0.05em;
+  background: var(--red);
 }
 
 h2 {
   font-size: var(--t-h2);
-  font-weight: 500;
-  line-height: 1.15;
-  letter-spacing: 0.01em;
-  text-transform: uppercase;
+  font-weight: 700;
+  line-height: 1.1;
+  letter-spacing: -0.025em;
+  text-wrap: balance;
 }
 
 h3 {
   font-size: var(--t-h3);
-  font-weight: 500;
+  font-weight: 600;
   line-height: 1.25;
-  letter-spacing: -0.01em;
+  letter-spacing: -0.015em;
 }
 
 h4 {
-  font-size: var(--t-h4);
-  font-weight: 600;
-  line-height: 1.3;
-  letter-spacing: 0.05em;
+  font-family: var(--mono);
+  font-size: var(--t-label);
+  font-weight: 500;
+  line-height: 1.4;
+  letter-spacing: 0.02em;
   text-transform: uppercase;
 }
 
 /* ---- Text ---------------------------------------------------------------- */
 
 .lead {
+  max-width: 36em;
   font-size: var(--t-lead);
-  line-height: 1.4;
-  letter-spacing: -0.01em;
+  line-height: 1.35;
+  letter-spacing: -0.012em;
 }
 
 .small {
@@ -186,22 +244,50 @@ h4 {
 }
 
 .label {
+  font-family: var(--mono);
   font-size: var(--t-label);
   font-weight: 500;
-  letter-spacing: 0.05em;
   line-height: 1.4;
+  letter-spacing: 0.02em;
   text-transform: uppercase;
+}
+
+::placeholder {
+  color: var(--grey);
+  opacity: 1;
 }
 
 .muted {
   color: var(--grey);
 }
 
+/* Figures and paths in running text: mono, a little smaller so its
+   x-height sits with Inter's, but never under 14px. */
 .num {
+  font-family: var(--mono);
+  font-size: max(0.9em, var(--t-small));
   font-variant-numeric: tabular-nums;
 }
 
-/* ---- Links: under the pointer, a link turns to ink, its text to paper ---- */
+.label .num {
+  font-size: 1em;
+}
+
+/* ---- Where you are: a red square before it ------------------------------- */
+
+.nav__libraries [aria-current="page"]::before,
+.tabs [aria-current="page"]::before,
+.now__code::before,
+.tag--here::before {
+  content: "";
+  display: inline-block;
+  width: 0.6em;
+  height: 0.6em;
+  margin-right: 0.55em;
+  background: var(--red);
+}
+
+/* ---- Links ---------------------------------------------------------------- */
 
 a {
   color: inherit;
@@ -209,50 +295,45 @@ a {
 }
 
 :where(a, .link-button) {
+  text-decoration-thickness: var(--hairline);
+  text-underline-offset: 0.3em;
   transition:
-    background-color 0.15s,
     color 0.15s,
-    box-shadow 0.15s;
-  -webkit-box-decoration-break: clone;
-  box-decoration-break: clone;
+    text-decoration-color 0.15s;
 }
 
-:where(a, .link-button):hover {
-  background-color: var(--ink);
-  color: var(--paper);
-  box-shadow: 0 0 0 3px var(--ink);
+:where(main) :where(a:not(.button, .tile, .continue, .episode)):hover {
+  text-decoration-line: underline;
 }
 
-/* A large title that links fades to grey instead of filling a block. */
+/* A large title that links fades to grey. */
 :where(h1) a:hover {
-  background: none;
-  box-shadow: none;
+  text-decoration-line: none;
   color: var(--grey);
 }
 
-/* A link onward: an uppercase label, underlined, with an arrow that
-   steps toward where it goes. */
+/* A link onward: a mono label, underlined, with an arrow that steps
+   toward where it goes. */
 .more {
+  font-family: var(--mono);
   font-size: var(--t-label);
   font-weight: 500;
-  letter-spacing: 0.05em;
+  letter-spacing: 0.02em;
   text-transform: uppercase;
-  text-decoration: underline;
-  text-decoration-thickness: var(--hairline);
-  text-underline-offset: 0.4em;
   white-space: nowrap;
+  text-decoration-line: underline;
+  text-underline-offset: 0.45em;
 }
 
 .more:hover {
-  text-decoration-color: transparent;
+  text-decoration-color: var(--red);
 }
 
 .more::after,
 .go::after {
   content: "\2197" / "";
   display: inline-block; /* keeps it out of the link's underline */
-  margin-left: 0.6em;
-  font-size: 1.15em;
+  margin-left: 0.5em;
   line-height: 1;
   transition: transform 0.25s var(--ease);
 }
@@ -262,92 +343,114 @@ a {
   transform: translate(0.15em, -0.15em);
 }
 
-/* ---- The 12-column grid ---------------------------------------------------- */
+/* ---- Page, grid and bands ---------------------------------------------- */
 
 .page {
   padding: var(--margin);
+  padding-left: max(var(--margin), env(safe-area-inset-left, 0px));
+  padding-right: max(var(--margin), env(safe-area-inset-right, 0px));
 }
 
 .frame {
   max-width: 120rem;
   margin-inline: auto;
-  border: var(--line);
 }
 
 .nav,
 .split,
-.masthead,
 .credits,
 .filters,
 .episode,
 .video,
+.tabs,
+.section--aside,
+.form-end,
 :where(.section, .panel) > .list > li,
-.rows > .row--library,
-:where(.section) > :is(.tabs, .form-grid, .specs, .cast) {
+.rows > :is(.row--library, .row--table),
+:where(.section) > .form-grid {
   display: grid;
   grid-template-columns: repeat(12, minmax(0, 1fr));
+  column-gap: var(--gutter);
 }
 
-/* Every band starts with a line, so bands never draw two between them. */
-.nav ~ main > :where(.section, .season, .panel, .masthead, .about, .credits, .screen, .now, .split, .filters, .empty) {
-  border-top: var(--line);
+/* Bands stack with space between them; a form of several bands (the
+   settings) is a stack of its own. */
+main > :not(.modal),
+main > form > :is(.section, .form-end) + :is(.section, .form-end) {
+  margin-top: var(--band-gap);
 }
 
-/* Padded blocks; anything inside that keeps to the grid steps out over
-   the padding to the block's edges, so its columns are the page's. */
-.pane,
-.section,
-.season,
-.panel {
-  padding: var(--pad);
+/* A heavy rule opens every band; a split opens each of its panes. */
+:is(main, main > form) > :is(.section, .season, .panel, .credits, .filters),
+.split > .pane {
+  padding-top: 0.875rem;
+  border-top: var(--rule-band);
 }
 
-.continue,
-.release,
-.attention-section,
-.attention-season__head,
-.video,
-.episode,
-:where(.section, .panel) > :is(.rows, .list) > li,
-:where(.section) > :is(.tabs, .form-grid, .specs, .cast) {
-  margin-inline: calc(-1 * var(--pad));
+/* The band that holds the page's title opens with the heaviest rule. */
+main > .masthead,
+main > header.section,
+.split.empty > .pane {
+  padding-top: clamp(1rem, 2vw, 1.5rem);
+  border-top: var(--rule-title);
 }
 
-/* Text in a row's cells sits one padding in, like text in a pane. */
-.release,
-.attention-section,
-.attention-season__head,
-:where(.section, .panel) > .rows > li:not(.row--library) {
-  padding-inline: var(--pad);
+/* A band with its heading in the first three columns and what it heads
+   in the other nine. */
+.section--aside {
+  align-items: start;
 }
 
-.video > *,
-:where(.section, .panel) > .list > li > *,
-.rows > .row--library > *,
-:where(.section) > :is(.form-grid, .specs, .cast) > * {
-  padding-inline: var(--pad);
+.section--aside > .section__head {
+  grid-column: span 3;
+  margin-bottom: 0;
 }
 
-/* Panes: halves of a band, a line between them. */
+.section--aside > :not(.section__head) {
+  grid-column: 4 / -1;
+  min-width: 0;
+}
+
+/* A form's submit button, under the fields it submits. */
+.form-end > * {
+  grid-column: 4 / -1;
+  justify-self: start;
+}
+
+@media (max-width: 900px) {
+  .section--aside > .section__head {
+    grid-column: 1 / -1;
+    margin-bottom: var(--space-3);
+  }
+
+  .section--aside > :not(.section__head),
+  .form-end > * {
+    grid-column: 1 / -1;
+  }
+}
+
+/* The title comes close under the player. */
+main > .masthead {
+  margin-top: clamp(1.75rem, 3.5vw, 3rem);
+}
+
+main > :first-child,
+main > .visually-hidden:first-child + * {
+  margin-top: 0;
+}
+
+/* Panes: halves of a band. */
 .split > .pane {
   grid-column: span 6;
-}
-
-.split > * + * {
-  border-left: var(--line);
+  min-width: 0;
 }
 
 .about > .about__text {
-  grid-column: span 8;
+  grid-column: span 7;
 }
 
 .about > .about__specs {
-  grid-column: span 4;
-}
-
-.pane {
-  display: flex;
-  flex-direction: column;
+  grid-column: 9 / span 4;
 }
 
 @media (max-width: 900px) {
@@ -356,9 +459,8 @@ a {
     grid-column: 1 / -1;
   }
 
-  .split > * + * {
-    border-left: 0;
-    border-top: var(--line);
+  .split > .pane + .pane {
+    margin-top: var(--band-gap);
   }
 }
 
@@ -366,42 +468,44 @@ a {
 
 .nav {
   align-items: center;
-  padding-block: var(--space-3);
+  padding-top: 1rem;
+  border-top: var(--rule-band);
+  margin-bottom: var(--band-gap);
 }
 
 .nav__mark {
-  grid-column: span 2;
+  grid-column: span 3;
   justify-self: start;
-  margin-left: var(--pad);
-  font-size: var(--t-small);
-  font-weight: 600;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  font-size: 1.5rem;
+  font-weight: 800;
+  line-height: 1;
+  letter-spacing: -0.04em;
+}
+
+.nav__mark:hover {
+  color: var(--grey);
 }
 
 .nav__libraries {
-  grid-column: span 8;
+  grid-column: span 7;
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-1) var(--space-4);
-  padding-left: var(--pad);
+  font-family: var(--mono);
   font-size: var(--t-label);
   font-weight: 500;
-  letter-spacing: 0.05em;
+  letter-spacing: 0.02em;
   text-transform: uppercase;
 }
 
-.nav__end {
-  grid-column: 11 / span 2;
-  justify-self: end;
-  margin-right: var(--pad);
+.nav__libraries a:hover {
+  text-decoration-line: underline;
+  text-underline-offset: 0.45em;
 }
 
-.nav a:not(.button)[aria-current="page"],
-.tabs a[aria-current="page"] {
-  text-decoration: underline;
-  text-decoration-thickness: var(--hairline);
-  text-underline-offset: 0.5em;
+.nav__end {
+  grid-column: span 2;
+  justify-self: end;
 }
 
 .nav .button[aria-current="page"] {
@@ -427,6 +531,7 @@ a {
   .nav__libraries {
     grid-row: 2;
     grid-column: 1 / -1;
+    column-gap: var(--space-3);
   }
 }
 
@@ -434,21 +539,22 @@ a {
 
 .section__head {
   display: flex;
-  align-items: center;
+  flex-wrap: wrap;
+  align-items: baseline;
   justify-content: space-between;
-  gap: var(--space-2);
-  min-height: 2.6rem; /* as tall with an action beside it as without */
+  gap: var(--space-1) var(--space-3);
   margin-bottom: var(--space-3);
 }
 
 /* An action beside a section's heading, or under a popup, reads as a label. */
 .section__head .link-button,
 .modal__actions .link-button {
+  font-family: var(--mono);
   font-size: var(--t-label);
   font-weight: 500;
-  letter-spacing: 0.05em;
+  letter-spacing: 0.02em;
   text-transform: uppercase;
-  text-underline-offset: 0.4em;
+  text-underline-offset: 0.45em;
 }
 
 .empty .display {
@@ -463,13 +569,14 @@ a {
 
 .flash {
   position: fixed;
-  right: calc(var(--margin) + var(--pad));
-  bottom: calc(var(--margin) + var(--pad));
+  right: calc(var(--margin) + env(safe-area-inset-right, 0px));
+  bottom: calc(var(--margin) + env(safe-area-inset-bottom, 0px));
   z-index: 10;
   max-width: 28rem;
   padding: var(--space-2) var(--space-3);
   background: var(--paper);
   border: var(--line);
+  border-top: var(--rule-band);
   cursor: pointer;
 }
 
@@ -487,16 +594,21 @@ a {
 /* Tabs: one every two columns, on the grid. */
 .tabs {
   row-gap: var(--space-1);
+  font-family: var(--mono);
   font-size: var(--t-label);
   font-weight: 500;
-  letter-spacing: 0.05em;
+  letter-spacing: 0.02em;
   text-transform: uppercase;
 }
 
 .tabs > * {
   grid-column: span 2;
   justify-self: start;
-  margin-left: var(--pad);
+}
+
+.tabs a:hover {
+  text-decoration-line: underline;
+  text-underline-offset: 0.45em;
 }
 
 @media (max-width: 900px) {
@@ -506,40 +618,50 @@ a {
 }
 
 .count {
-  margin-left: 0.3em;
+  margin-left: 0.4em;
   color: var(--grey);
   font-variant-numeric: tabular-nums;
 }
 
-:where(a):hover .count {
-  color: inherit;
-}
-
-/* ---- Specs (Status): groups of labelled values ---------------------- */
-
-.specs {
-  row-gap: var(--space-4);
-}
-
-.specs__group {
-  grid-column: span 6;
-}
-
-.specs__group > h2 {
-  margin-bottom: var(--space-2);
-}
+/* ---- Specs (Status): a label, its value and the space it takes --------- */
 
 .spec {
-  padding-block: var(--space-1);
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 7fr) minmax(0, 2fr);
+  column-gap: var(--gutter);
+  align-items: baseline;
+  padding-block: 0.6rem;
   border-top: var(--line);
+}
+
+.spec:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.spec:last-child {
+  border-bottom: var(--line);
+}
+
+.spec dt {
+  font-family: var(--mono);
+  font-size: var(--t-label);
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  overflow-wrap: anywhere;
 }
 
 .spec dd {
   overflow-wrap: anywhere;
 }
 
-@media (max-width: 900px) {
-  .specs__group {
+@media (max-width: 600px) {
+  .spec {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .spec dt {
     grid-column: 1 / -1;
   }
 }
@@ -550,15 +672,16 @@ a {
   display: inline-flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--space-3);
-  min-height: 2.6rem; /* as tall as an input beside it */
-  padding: 0.65rem 1rem;
+  gap: var(--space-2);
+  min-height: 2.5rem; /* as tall as an input beside it */
+  padding: 0.6rem 1rem;
   border: var(--line);
   border-radius: 0;
   background: transparent;
+  font-family: var(--mono);
   font-size: var(--t-label);
   font-weight: 500;
-  letter-spacing: 0.05em;
+  letter-spacing: 0.02em;
   line-height: 1.2;
   text-transform: uppercase;
   cursor: pointer;
@@ -568,12 +691,7 @@ a {
     color 0.15s;
 }
 
-.button:hover {
-  background: var(--ink);
-  color: var(--paper);
-  box-shadow: none;
-}
-
+.button:hover,
 .button--primary {
   background: var(--ink);
   color: var(--paper);
@@ -586,7 +704,7 @@ a {
 
 .button:disabled {
   border-color: var(--grey-light);
-  color: var(--grey-light);
+  color: var(--grey);
   background: transparent;
   cursor: default;
 }
@@ -596,20 +714,18 @@ a {
   border: 0;
   background: none;
   font-size: inherit;
-  text-decoration: underline;
-  text-decoration-thickness: var(--hairline);
-  text-underline-offset: 0.25em;
+  text-decoration-line: underline;
   cursor: pointer;
 }
 
 .link-button:hover {
-  text-decoration-color: transparent;
+  text-decoration-color: var(--red);
 }
 
 .input,
 .select {
   width: 100%;
-  height: 2.6rem;
+  height: 2.5rem;
   padding: 0.4rem 0.75rem;
   border: var(--line);
   border-radius: 0;
@@ -617,14 +733,173 @@ a {
   font-size: var(--t-body);
 }
 
+.input:focus-visible,
+.select:focus-visible {
+  outline-offset: 0;
+}
+
+/* ---- Dropdowns: a box (or, in the filters, an underline) with a drawn
+   chevron. Where the browser lets its list be styled too, the list is a
+   sheet of paper opened by a heavy rule, the chosen option marked by the
+   red square. ---------------------------------------------------------- */
+
+select:is(.select, .filter__input) {
+  -webkit-appearance: none;
+  appearance: none;
+  padding-right: 2.25rem;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8'%3E%3Cpath d='M1 1.5l5 5 5-5' fill='none' stroke='%23111110' stroke-width='1.5'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 0.8rem center;
+  background-size: 0.75rem auto;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+select.filter__input {
+  background-position: right 0.1rem center;
+}
+
+select.select:hover {
+  background-color: var(--hover);
+}
+
 /* A dropdown sized to its options, as tall as a button beside it. */
 .select--inline {
   width: auto;
   max-width: 100%;
-  height: 2.6rem;
-  padding: 0 0.75rem;
+  padding-left: 0.75rem;
   font-size: var(--t-small);
   line-height: 1.2;
+}
+
+@supports (appearance: base-select) {
+  select:is(.select, .filter__input),
+  select:is(.select, .filter__input)::picker(select) {
+    appearance: base-select;
+  }
+
+  select:is(.select, .filter__input) {
+    align-items: center;
+  }
+
+  select:is(.select, .filter__input)::picker-icon {
+    display: none; /* the chevron is the background's */
+  }
+
+  select:is(.select, .filter__input)::picker(select) {
+    min-width: anchor-size(width);
+    max-height: min(24rem, 60vh);
+    margin-block: 0.25rem;
+    padding: 0;
+    border: var(--line);
+    border-top: var(--rule-band);
+    border-radius: 0;
+    background: var(--paper);
+    color: var(--ink);
+    box-shadow: none;
+  }
+
+  select:is(.select, .filter__input) option {
+    display: flex;
+    align-items: baseline;
+    gap: 0.6rem;
+    padding: 0.55rem 1rem 0.55rem 0.75rem;
+    border-top: var(--hairline) solid var(--grey-light);
+    font-family: var(--font);
+    font-size: var(--t-body);
+    letter-spacing: normal;
+    line-height: 1.35;
+    cursor: pointer;
+  }
+
+  select:is(.select, .filter__input) option:first-child {
+    border-top: 0;
+  }
+
+  select:is(.select, .filter__input) option::checkmark {
+    content: "";
+    flex: none;
+    width: 0.6em;
+    height: 0.6em;
+    background: var(--red);
+  }
+
+  select:is(.select, .filter__input) option:not(:checked)::checkmark {
+    visibility: hidden;
+  }
+
+  select:is(.select, .filter__input) option:is(:hover, :focus-visible) {
+    background: var(--ink);
+    color: var(--paper);
+    outline: 0;
+  }
+
+  select:is(.select, .filter__input) option:checked {
+    font-weight: 600;
+  }
+}
+
+/* ---- Checkboxes and radios: drawn in the same line as everything else --- */
+
+input:is([type="checkbox"], [type="radio"]) {
+  -webkit-appearance: none;
+  appearance: none;
+  flex: none;
+  display: inline-grid;
+  place-content: center;
+  width: 1.125rem;
+  height: 1.125rem;
+  margin: 0;
+  border: var(--line);
+  border-radius: 0;
+  background: transparent;
+  color: var(--ink);
+  vertical-align: -0.2em;
+  cursor: pointer;
+  transition: background-color 0.15s;
+}
+
+input[type="radio"] {
+  border-radius: 50%;
+}
+
+input:is([type="checkbox"], [type="radio"])::before {
+  content: "";
+  transform: scale(0);
+  transition: transform 0.15s var(--ease);
+}
+
+/* A checked box fills with ink and shows a tick in paper. */
+input[type="checkbox"]::before {
+  width: 0.7em;
+  height: 0.7em;
+  background: var(--paper);
+  clip-path: polygon(12% 50%, 0 64%, 40% 100%, 100% 22%, 86% 9%, 39% 72%);
+}
+
+input[type="checkbox"]:checked {
+  background: var(--ink);
+}
+
+/* A chosen radio shows an ink dot in its ring. */
+input[type="radio"]::before {
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 50%;
+  background: var(--ink);
+}
+
+input:is([type="checkbox"], [type="radio"]):checked::before {
+  transform: scale(1);
+}
+
+input:is([type="checkbox"], [type="radio"]):hover:not(:checked) {
+  background: var(--hover);
+}
+
+input:is([type="checkbox"], [type="radio"]):focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
 }
 
 .input--short {
@@ -633,6 +908,7 @@ a {
 
 .field {
   display: grid;
+  align-content: start; /* a field without a hint keeps its label close */
   gap: 0.35rem;
 }
 
@@ -657,11 +933,11 @@ a {
 .form-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(16rem, 1fr));
-  gap: var(--space-3) var(--pad);
+  gap: var(--space-3) var(--gutter);
 }
 
 :where(.section) > .form-grid {
-  gap: var(--space-3) 0;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
 }
 
 :where(.section) > .form-grid > * {
@@ -674,20 +950,30 @@ a {
   }
 }
 
+/* A tag: a mono label, no box. */
 .tag {
   display: inline-block;
-  padding: 0 0.45rem;
-  border: var(--line);
+  font-family: var(--mono);
   font-size: var(--t-label);
   font-weight: 500;
-  letter-spacing: 0.05em;
+  letter-spacing: 0.02em;
+  line-height: 1.4;
   text-transform: uppercase;
-  line-height: 1.6;
+  white-space: nowrap;
+}
+
+.tag + .tag {
+  margin-left: 0.75em;
 }
 
 .tag--muted {
-  border-color: var(--grey-light);
   color: var(--grey);
+}
+
+/* A tag that opens a line of text sits on a line of its own above it. */
+.video p > .tag:first-child {
+  display: block;
+  margin-bottom: 0.15rem;
 }
 
 .stack > * + * {
@@ -697,22 +983,34 @@ a {
 .actions {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: var(--space-1);
   margin-top: var(--space-3);
 }
 
-/* ---- Rows: lists, a line over each row ------------------------------- */
+/* Upkeep (fix a match, refresh, remove): underlined labels under the
+   actions that matter more. */
+.actions--quiet {
+  gap: var(--space-1) var(--space-3);
+  margin-top: var(--space-2);
+}
+
+.actions--quiet .link-button {
+  font-family: var(--mono);
+  font-size: var(--t-label);
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  text-underline-offset: 0.45em;
+}
+
+/* ---- Rows: lists, a hairline over each row ----------------------------- */
 
 .rows > li {
   display: grid;
   gap: var(--space-1);
   padding-block: var(--space-2);
   border-top: var(--line);
-}
-
-/* A list that ends its band ends on the band's line, not above it. */
-:where(.section, .panel) > :is(.rows, .list):last-child {
-  margin-bottom: calc(-1 * var(--pad));
 }
 
 /* Libraries: name, kind, size, folders, actions. */
@@ -750,6 +1048,38 @@ a {
   }
 }
 
+/* Imports: what, from which library, how it went, when; on 6, 2, 2 and 2
+   columns. */
+.rows > .row--table {
+  align-items: baseline;
+}
+
+.row--table > * {
+  grid-column: span 2;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.row--table > :first-child {
+  grid-column: span 6;
+}
+
+@media (max-width: 900px) {
+  .row--table > :first-child {
+    grid-column: 1 / -1;
+  }
+
+  .row--table > :not(:first-child) {
+    grid-column: span 4;
+  }
+}
+
+@media (max-width: 480px) {
+  .row--table > :not(:first-child) {
+    grid-column: span 6;
+  }
+}
+
 /* Extras, files and subtitles: kind, name, size, action, on 2, 6, 2 and
    2 columns; in a popup, the same proportions without the page's grid. */
 .list > li {
@@ -763,7 +1093,11 @@ a {
 
 :where(.section, .panel) > .list > li {
   grid-template-columns: repeat(12, minmax(0, 1fr));
-  gap: 0;
+  gap: var(--space-1) var(--gutter);
+}
+
+:where(.section, .panel) > .list > li > * {
+  min-width: 0;
 }
 
 :where(.section, .panel) > .list > li > :is(:nth-child(1), :nth-child(3), :nth-child(4)) {
@@ -776,6 +1110,10 @@ a {
 
 .list .end {
   text-align: right;
+}
+
+.list .end > * + * {
+  margin-left: var(--space-2);
 }
 
 @media (max-width: 900px) {
@@ -792,13 +1130,13 @@ a {
 
 .release,
 .attention-section {
-  padding-block: var(--space-3) 0;
-  border-top: var(--line);
+  padding-block: var(--space-3);
+  border-top: var(--rule-part);
 }
 
 .release:last-child,
 .attention-section:last-child {
-  margin-bottom: calc(-1 * var(--pad));
+  padding-bottom: 0;
 }
 
 .release__head {
@@ -814,6 +1152,13 @@ a {
   overflow-wrap: anywhere;
 }
 
+.release__head > .small {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.25rem 0.75rem;
+}
+
 /* A file of a release: what it is in one half, what to do in the other. */
 .video {
   row-gap: var(--space-2);
@@ -823,6 +1168,7 @@ a {
 
 .video > * {
   grid-column: span 6;
+  min-width: 0;
 }
 
 .release > .form-row,
@@ -884,7 +1230,17 @@ a {
   justify-content: space-between;
   gap: var(--space-2);
   padding-block: var(--space-2);
-  border-top: var(--line);
+  border-top: var(--rule-part);
+}
+
+/* The season's name (and, once it's all matched, its count), and its end:
+   the Matched tag and Edit. */
+.attention-season__name,
+.attention-season__end {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-1) var(--space-2);
 }
 
 .field--inline {
@@ -896,11 +1252,13 @@ a {
 
 /* ---- Modal: edits that need a long list or several fields ---------- */
 
+/* A popup is a sheet of its own, opened by a heavy rule. */
 .modal {
   width: min(56rem, calc(100vw - 2 * var(--margin)));
   max-height: 85vh;
   padding: 0;
   border: var(--line);
+  border-top: var(--rule-band);
   border-radius: 0;
   background: var(--paper);
   color: var(--ink);
@@ -908,7 +1266,7 @@ a {
 }
 
 .modal::backdrop {
-  background: rgb(246 245 241 / 0.88);
+  background: rgb(243 241 236 / 0.88);
 }
 
 body:has(.modal[open]) {
@@ -917,13 +1275,6 @@ body:has(.modal[open]) {
 
 .modal__panel {
   padding: var(--pad) var(--pad) 0;
-}
-
-/* A popup's own title: the top of its own hierarchy, in sentence case. */
-.modal__title {
-  font-size: var(--t-h2);
-  text-transform: none;
-  letter-spacing: -0.015em;
 }
 
 .modal__subtitle {
@@ -948,18 +1299,53 @@ body:has(.modal[open]) {
   background: var(--paper);
 }
 
+/* One of several to choose: its radio, its name, why it's offered. The
+   chosen one's name turns bold. */
 .choice {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
   gap: var(--space-2);
-  align-items: baseline;
-  padding-block: var(--space-1);
-  border-bottom: var(--hairline) solid var(--grey-light);
+  align-items: start;
+  padding-block: 0.75rem;
+  border-top: var(--line);
   cursor: pointer;
 }
 
+.choice:last-of-type {
+  border-bottom: var(--line);
+}
+
 .choice input {
-  accent-color: var(--ink);
+  margin-top: 0.2rem;
+}
+
+.choice:has(input:checked) .choice__name {
+  font-weight: 600;
+}
+
+/* Choices in groups (an extra's Edit: the missing episodes of each season),
+   each group under its own heading. */
+.choices {
+  margin-top: var(--space-3);
+  padding-top: var(--space-1);
+  border-top: var(--rule-part);
+}
+
+.choices__head {
+  margin-bottom: var(--space-1);
+  font-size: var(--t-body);
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+/* An episode without a video: grey, as on the show's page, until it's the
+   one chosen. */
+.choice--missing .choice__name {
+  color: var(--grey);
+}
+
+.choice--missing:has(input:checked) .choice__name {
+  color: var(--ink);
 }
 
 .choice__name {
@@ -978,7 +1364,7 @@ body:has(.modal[open]) {
 }
 
 .modal-row > .label {
-  padding-top: 0.6rem;
+  padding-top: 0.7rem;
 }
 
 .modal-row__body > * + * {
@@ -1061,17 +1447,9 @@ body:has(.modal[open]) {
 
 .art {
   position: relative;
+  max-width: 100%;
   background: var(--wash);
   overflow: hidden;
-}
-
-/* Framed in the same hairline as everything else. */
-.art::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  border: var(--line);
-  pointer-events: none;
 }
 
 .art img {
@@ -1088,16 +1466,16 @@ body:has(.modal[open]) {
   aspect-ratio: 16 / 9;
 }
 
-/* A 2px bar: how much has been watched. */
+/* How much has been watched: a red bar on a light track. */
 .progress {
-  height: 2px;
+  height: 3px;
   background: var(--grey-light);
 }
 
 .progress > span {
   display: block;
   height: 100%;
-  background: var(--ink);
+  background: var(--red);
 }
 
 .art .progress {
@@ -1105,160 +1483,98 @@ body:has(.modal[open]) {
   z-index: 1;
   inset: auto 0 0 0;
   height: 4px;
-  background: rgb(246 245 241 / 0.7);
+  background: rgb(243 241 236 / 0.7);
 }
 
-/* The short rule under a card's title; under the pointer it runs out to
-   the cell's far edge. */
-.tile__title::after,
-.continue__show::after {
-  content: "";
-  display: block;
-  width: 1.5rem;
-  margin-block: 0.75rem 0.5rem;
-  border-top: var(--line);
-  transition: width 0.35s var(--ease);
-}
+/* ---- Tiles: posters on the grid, each with its title ------------------- */
 
-:is(.tile, .continue):hover :is(.tile__title, .continue__show)::after {
-  width: 100%;
-}
-
-:is(.tile, .continue, .episode):is(a):hover {
-  background: none;
-  box-shadow: none;
-  color: inherit;
-}
-
-/* ---- Tiles: cells across the grid, each a poster with its title -------- */
-
-/*
- * Six to a row (two columns each) across a band; three in a half-band
- * pane; two on a narrow screen. Each tile draws the line over it and the
- * one on its left unless it starts a row; the last one also closes its
- * right side, on the next column's edge.
- */
+/* Six to a row across a band, three in a half-band pane, three on a
+   narrow screen and two on a phone. */
 .tiles {
   display: grid;
   grid-template-columns: repeat(6, minmax(0, 1fr));
-  margin: 0 calc(-1 * var(--pad)) calc(-1 * var(--pad));
-}
-
-.tiles:first-child {
-  margin-top: calc(-1 * var(--pad) - var(--hairline));
+  gap: var(--space-4) var(--gutter);
 }
 
 .tiles--3 {
   grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 
-.pane > .tiles {
-  flex: 1; /* its cells reach the bottom of the pane */
-}
-
-.tile {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  padding: var(--space-3) var(--pad);
-  border-top: var(--line);
-  border-left: var(--line);
-}
-
-.tiles > .tile:nth-child(6n + 1),
-.tiles--3 > .tile:nth-child(3n + 1) {
-  border-left: 0;
-}
-
-.tile:last-child::after {
-  content: "";
-  position: absolute;
-  top: calc(-1 * var(--hairline));
-  bottom: 0;
-  right: calc(-1 * var(--hairline));
-  border-left: var(--line);
-}
-
 @media (max-width: 900px) {
+  .tiles {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 480px) {
   .tiles,
   .tiles--3 {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+}
 
-  .tiles > .tile:nth-child(n) {
-    border-left: var(--line);
-  }
+/* Stills: four to a row, two on a narrow screen, one on a phone. */
+.tiles--wide {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
 
-  .tiles > .tile:nth-child(2n + 1) {
-    border-left: 0;
+@media (max-width: 900px) {
+  .tiles--wide {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
-.tile .art {
-  margin-bottom: var(--space-2);
+@media (max-width: 480px) {
+  .tiles--wide {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.tile {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
 }
 
 .tile__title {
-  font-size: var(--t-small);
-  font-weight: 500;
-  letter-spacing: 0.04em;
-  line-height: 1.3;
-  text-transform: uppercase;
+  margin-top: 0.75rem;
+  font-size: 0.9375rem;
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: -0.01em;
 }
 
 .tile__meta {
-  font-size: var(--t-small);
+  margin-top: 0.25rem;
+  font-family: var(--mono);
+  font-size: var(--t-meta);
   color: var(--grey);
   font-variant-numeric: tabular-nums;
 }
 
+:is(.tile:hover .tile__title, .continue:hover .continue__show, a.episode:hover .episode__title) {
+  text-decoration-line: underline;
+  text-decoration-thickness: var(--hairline);
+  text-underline-offset: 0.2em;
+}
+
 /* ---- Home -------------------------------------------------------------- */
 
-/* A show to continue: its still on two columns, the rest on four. */
-.continue {
-  display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
-  padding-block: var(--space-3);
-  border-top: var(--line);
-}
-
-.continue > * {
-  grid-column: span 4;
-  padding-inline: var(--pad);
-}
-
-.continue > .art {
-  grid-column: span 2;
-  margin-left: var(--pad);
-  padding: 0;
-}
-
-.continue:last-child {
-  margin-bottom: calc(-1 * var(--pad));
-}
-
-@media (max-width: 900px) {
-  .continue > *,
-  .continue > .art {
-    grid-column: span 3;
-  }
-}
-
+/* A show to continue: a tile with its still, the show in bold, and the
+   episode to watch under it. */
 .continue__show {
-  font-size: var(--t-small);
-  font-weight: 500;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+  font-size: 1.125rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
 }
 
 .continue__episode {
-  margin-bottom: var(--space-2);
+  margin-top: 0.2rem;
 }
 
 /* ---- Title pages ---------------------------------------------------------- */
 
-/* The player is a black band across the frame. */
+/* The player is a black band across the page. */
 .screen {
   background: #000;
   color: #fff;
@@ -1289,7 +1605,10 @@ body:has(.modal[open]) {
   position: absolute;
   left: var(--pad);
   bottom: var(--pad);
-  font-size: var(--t-small);
+  font-family: var(--mono);
+  font-size: var(--t-label);
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
   color: #fff;
   pointer-events: none;
 }
@@ -1303,13 +1622,14 @@ body:has(.modal[open]) {
   padding: var(--space-3);
   background: var(--paper);
   color: var(--ink);
-  border: var(--line);
+  border-top: var(--rule-band);
 }
 
 .next__count {
   margin-top: var(--space-2);
   font-size: var(--t-title);
-  font-weight: 500;
+  font-weight: 800;
+  letter-spacing: -0.04em;
   font-variant-numeric: tabular-nums;
   line-height: 1;
 }
@@ -1322,92 +1642,36 @@ body:has(.modal[open]) {
   color: #fff;
 }
 
-/* Credits: a cell every two columns, four for the cast. */
-.credits {
-  font-size: var(--t-small);
-  line-height: 1.45;
-}
-
-.credits__group {
-  grid-column: span 2;
-  padding: var(--space-3) var(--pad);
-}
-
-.credits__group + .credits__group {
-  border-left: var(--line);
-}
-
-.credits__group--wide {
-  grid-column: span 4;
-  columns: 2;
-  column-gap: var(--pad);
-}
-
-.credits dt {
-  font-size: var(--t-label);
-  font-weight: 500;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
-  column-span: all;
-}
-
-.credits dt::after {
-  content: "";
-  display: block;
-  width: 1.5rem;
-  margin-block: 0.75rem;
-  border-top: var(--line);
-}
-
-@media (max-width: 900px) {
-  .credits__group,
-  .credits__group--wide {
-    grid-column: 1 / -1;
-  }
-
-  .credits__group + .credits__group {
-    border-left: 0;
-    border-top: var(--line);
-  }
-}
-
-/* A title on ten columns, its year (or count) on the last two. */
-.masthead > :first-child {
-  grid-column: span 10;
-  padding: var(--pad);
+/* The title, and under it its figures in mono. */
+.masthead {
+  display: grid;
+  gap: var(--space-3);
 }
 
 .masthead__end {
-  grid-column: span 2;
   display: flex;
-  flex-direction: column;
-  justify-content: flex-end;
-  align-items: flex-end;
-  gap: var(--space-1);
-  padding: var(--pad);
-  border-left: var(--line);
-}
-
-.masthead__year {
-  font-size: var(--t-title);
-  font-weight: 500;
-  letter-spacing: -0.03em;
-  line-height: 1;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-1) var(--space-3);
+  font-family: var(--mono);
+  font-size: var(--t-small);
+  color: var(--grey);
   font-variant-numeric: tabular-nums;
 }
 
-@media (max-width: 900px) {
-  .masthead > :first-child {
-    grid-column: span 8;
-  }
+.masthead__year {
+  color: var(--ink);
+}
 
-  /* No line before the year: on a narrow screen bands divide at the
-     middle, and a title needs more than half the width. */
-  .masthead__end {
-    grid-column: span 4;
-    padding-left: 0;
-    border-left: 0;
-  }
+/* Figures after the year are set off by a middle dot. */
+.masthead__end > span + span:not(.label)::before {
+  content: "\00B7";
+  margin-right: var(--space-2);
+  color: var(--grey);
+}
+
+.masthead__end:has(> span + span:not(.label)) {
+  column-gap: var(--space-2);
 }
 
 .tagline {
@@ -1416,63 +1680,116 @@ body:has(.modal[open]) {
 }
 
 .about__text .progress {
+  max-width: 22rem;
   margin-top: var(--space-3);
 }
 
-/* Label over value, a cell every two columns, lines meeting the pane's. */
+/* Label beside value, one to a row, a hairline between. */
 .cells {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
   align-content: start;
-  padding: 0;
-  margin-bottom: calc(-1 * var(--hairline));
 }
 
 .cell {
-  padding: var(--space-2) var(--pad);
+  display: grid;
+  grid-template-columns: 7.5rem minmax(0, 1fr);
+  gap: var(--gutter);
+  align-items: baseline;
+  padding-block: 0.6rem;
+  border-top: var(--line);
+}
+
+/* The first row sits right under the pane's rule. */
+.cell:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.cell:last-child {
   border-bottom: var(--line);
 }
 
-.cell:nth-child(even) {
-  border-left: var(--line);
-}
-
-@media (max-width: 900px) {
-  .cells {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
 .cell dt {
+  font-family: var(--mono);
   font-size: var(--t-label);
   font-weight: 500;
-  letter-spacing: 0.05em;
+  letter-spacing: 0.02em;
   text-transform: uppercase;
   color: var(--grey);
 }
 
 .cell dd {
-  margin-top: 0.15rem;
+  font-size: var(--t-small);
   font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
 }
 
-/* The cast: a name every two columns. */
-.cast {
+/* Credits: a group every three columns, a mono label over the names. */
+.credits {
   row-gap: var(--space-3);
 }
 
-.cast > * {
-  grid-column: span 2;
+.credits__group {
+  grid-column: span 3;
+  min-width: 0;
+}
+
+.credits dt {
+  margin-bottom: 0.6rem;
+  font-family: var(--mono);
+  font-size: var(--t-label);
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  color: var(--grey);
+}
+
+.credits dd {
+  font-weight: 500;
+  line-height: 1.45;
+}
+
+/* The cast: under the crew, across the band, a name every two columns
+   with the character under it. */
+.credits__group--cast {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: var(--space-3) var(--gutter);
+  margin-top: var(--space-2);
+}
+
+.credits__group--cast dt {
+  grid-column: 1 / -1;
+  margin-bottom: calc(0.6rem - var(--space-3));
+}
+
+.credits__group--cast dd {
+  min-width: 0;
+}
+
+.credits__group--cast .small {
+  display: block;
+  font-weight: 400;
 }
 
 @media (max-width: 900px) {
-  .cast > * {
+  .credits__group {
     grid-column: span 6;
+  }
+
+  .credits__group--cast {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
 
-.cast__name {
-  font-weight: 500;
+@media (max-width: 480px) {
+  .credits__group {
+    grid-column: 1 / -1;
+  }
+
+  .credits__group--cast {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 /* What's playing: its kind or code over its name. */
@@ -1484,38 +1801,49 @@ body:has(.modal[open]) {
   margin-bottom: var(--space-1);
 }
 
+/* Its date and runtime are figures. */
+.now h2 + .small {
+  font-family: var(--mono);
+  font-size: var(--t-meta);
+  font-variant-numeric: tabular-nums;
+}
+
 .now .progress {
+  max-width: 22rem;
   margin-top: var(--space-2);
 }
 
 /* ---- Episodes ------------------------------------------------------------- */
 
-.season > .episode:last-child {
-  margin-bottom: calc(-1 * var(--pad));
-}
-
-/* An episode: still, code, title and overview, on 2, 2, 4 and 4 columns. */
+/* An episode: still, code, title and overview, on 2, 1, 4 and 5 columns,
+   a hairline over each. */
 .episode {
+  align-items: start;
+  padding-block: var(--space-2);
   border-top: var(--line);
-  transition: background-color 0.15s;
 }
 
 .episode > * {
-  padding: var(--space-3) var(--pad);
-}
-
-.episode > * + * {
-  border-left: var(--line);
+  min-width: 0;
 }
 
 .episode > .art {
   grid-column: span 2;
-  aspect-ratio: auto;
-  background: none;
 }
 
 .episode__code {
-  grid-column: span 2;
+  grid-column: span 1;
+  font-family: var(--mono);
+  font-size: var(--t-body);
+  font-weight: 500;
+  line-height: 1.25;
+  font-variant-numeric: tabular-nums;
+}
+
+.episode__code span {
+  display: block;
+  font-size: var(--t-label);
+  color: var(--grey);
 }
 
 .episode__code + div {
@@ -1523,109 +1851,62 @@ body:has(.modal[open]) {
 }
 
 .episode__overview {
-  grid-column: span 4;
-}
-
-a.episode:hover {
-  background-color: var(--hover);
-}
-
-/* The still sits in its cell like a picture in a frame. */
-.episode > .art::after {
-  display: none;
-}
-
-.episode > .art img {
-  aspect-ratio: 16 / 9;
-  height: auto;
-  outline: var(--line);
-  outline-offset: calc(-1 * var(--hairline));
-  background: var(--wash);
-}
-
-.episode > .art .progress {
-  inset: auto var(--pad) var(--space-3) var(--pad);
-}
-
-.episode__code {
-  font-size: var(--t-h2);
-  line-height: 1.1;
-  font-variant-numeric: tabular-nums;
-}
-
-.episode__code span {
-  display: block;
+  grid-column: span 5;
+  font-size: var(--t-small);
   color: var(--grey);
-}
-
-.episode__title {
-  margin-bottom: var(--space-2);
 }
 
 .episode__tags {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--space-1);
+  gap: 0.25rem 1rem;
+  margin-top: var(--space-1);
 }
 
-.episode__overview {
-  font-size: var(--t-small);
+.episode__tags .tag + .tag {
+  margin-left: 0;
+}
+
+/* An episode without a file: grey where the others are ink, its still an
+   empty dashed frame, and a tag that says so. */
+.episode--missing :is(.episode__title, .episode__code, .episode__code span, .episode__overview, .tag) {
   color: var(--grey);
 }
 
-/* The episode in the player: its title in bold, and a Selected tag. */
-.episode--current .episode__title {
-  font-weight: 650;
-}
-
-.episode--missing {
-  color: var(--grey-light);
-}
-
-.episode--missing .episode__code span,
-.episode--missing .episode__overview {
-  color: var(--grey-light);
-}
-
-.episode--missing .tag {
-  border-color: var(--grey-light);
-  color: var(--grey-light);
+.episode--missing .episode__title {
+  font-weight: 500;
 }
 
 .episode--missing .art {
+  background: transparent;
+  outline: var(--hairline) dashed var(--grey);
+  outline-offset: calc(-1 * var(--hairline));
+}
+
+.episode--missing .art img {
   opacity: 0.35;
 }
 
-/* Narrow: the still across the row; under it the code and the title
-   (no line between, as no column edge there matches another band's);
-   then the overview. */
+/* Narrow: the still beside the code and the title; the overview under. */
 @media (max-width: 900px) {
-  .episode > * {
-    padding: var(--space-2) var(--pad);
+  .episode {
+    grid-template-columns: 7rem minmax(0, 1fr);
+    row-gap: var(--space-1);
   }
 
   .episode > .art {
-    grid-column: 1 / -1;
-  }
-
-  .episode__code {
-    grid-column: span 3;
-    font-size: var(--t-h3);
-  }
-
-  .episode__code + div {
-    grid-column: span 9;
-    padding-left: 0;
-  }
-
-  .episode > * + * {
-    border-left: 0;
+    grid-column: 1;
+    grid-row: 1 / span 2;
   }
 
   .episode__code,
-  .episode__code + div,
-  .episode__overview {
-    border-top: var(--line);
+  .episode__code + div {
+    grid-column: 2;
+  }
+
+  .episode__code span {
+    display: inline;
+    margin-left: 0.5em;
   }
 
   .episode__overview {
@@ -1637,14 +1918,18 @@ a.episode:hover {
   }
 }
 
-/* ---- Browse filters: cells on the grid, each a label over its control ---- */
+/* ---- Browse filters: a label over each control, an underline under it ---- */
+
+.filters {
+  row-gap: var(--space-3);
+}
 
 .filter {
   display: flex;
   flex-direction: column;
   gap: var(--space-1);
   grid-column: span 2;
-  padding: var(--space-2) var(--pad);
+  min-width: 0;
 }
 
 .filters__search {
@@ -1652,19 +1937,16 @@ a.episode:hover {
   grid-column: span 6;
 }
 
-.filter + .filter {
-  border-left: var(--line);
-}
-
 .filter__input {
   width: 100%;
-  min-height: 2rem;
-  padding: 0;
+  min-height: 2.5rem;
+  padding: 0 0 0.35rem;
   border: 0;
+  border-bottom: var(--line);
   border-radius: 0;
   background: transparent;
   font-size: var(--t-lead);
-  letter-spacing: -0.01em;
+  letter-spacing: -0.012em;
 }
 
 .filter__input[type="search"] {
@@ -1675,6 +1957,8 @@ a.episode:hover {
 
 .filter__input:focus-visible {
   outline: none;
+  border-bottom-width: 2px;
+  margin-bottom: -1px;
 }
 
 .filter__input[type="search"]::-webkit-search-cancel-button {
@@ -1682,21 +1966,14 @@ a.episode:hover {
   appearance: none;
 }
 
-/* The search cell shows focus with its caret; the others with an outline. */
-.filter:not(.filters__search):focus-within {
-  outline: 2px solid var(--ink);
-  outline-offset: -3px;
-}
-
 .filter--check {
   cursor: pointer;
 }
 
 .filter--check input {
-  width: 1.25rem;
-  height: 1.25rem;
-  margin: 0.35rem 0 0;
-  accent-color: var(--ink);
+  width: 1.5rem;
+  height: 1.5rem;
+  margin-top: 0.5rem;
 }
 
 @media (max-width: 900px) {
@@ -1705,16 +1982,8 @@ a.episode:hover {
     grid-column: span 6;
   }
 
-  .filter + .filter {
-    border-left: 0;
-  }
-
-  .filter:nth-child(even) {
-    border-left: var(--line);
-  }
-
-  .filter:nth-child(n + 3) {
-    border-top: var(--line);
+  .filters__search {
+    grid-column: 1 / -1;
   }
 }
 
@@ -1755,6 +2024,12 @@ a.episode:hover {
     animation: none;
     opacity: 1;
   }
+
+  *,
+  *::before,
+  *::after {
+    transition: none !important;
+  }
 }
 
 .caret__mirror {
@@ -1763,6 +2038,12 @@ a.episode:hover {
   left: 0;
   visibility: hidden;
   white-space: pre;
+}
+
+/* The library's tiles come under the filters without a rule of their own. */
+main > .section.section--tiles {
+  padding-top: 0;
+  border-top: 0;
 }
 
 /* ---- Panels (Fix match) ------------------------------------------------------- */

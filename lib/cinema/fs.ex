@@ -57,6 +57,21 @@ defmodule Cinema.FS do
   @doc "Moves a file or a folder, never replacing anything."
   def move_any(from, to), do: if(File.dir?(from), do: move_dir(from, to), else: move(from, to))
 
+  @doc """
+  A path in `dir` for `name` that nothing uses yet: `name` itself, else
+  `name (2)`, `name (3)`… before its extension.
+  """
+  def free_path(dir, name) do
+    {base, ext} = {Path.rootname(name), Path.extname(name)}
+
+    Stream.iterate(1, &(&1 + 1))
+    |> Stream.map(fn
+      1 -> Path.join(dir, name)
+      n -> Path.join(dir, "#{base} (#{n})#{ext}")
+    end)
+    |> Enum.find(&(not File.exists?(&1)))
+  end
+
   defp move_dir(from, to) do
     cond do
       File.exists?(to) -> {:error, {:exists, to}}

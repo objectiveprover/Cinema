@@ -1,12 +1,13 @@
 defmodule Cinema.Catalog.Manage do
   @moduledoc """
   Changing what's in a library from its pages: removing files (they go to
-  the trash, never deleted), refreshing a title's metadata, and fixing a
-  wrong match, which catalogues the right title and renames the files.
+  the trash, never deleted), refreshing a title's metadata, fixing a wrong
+  match, which catalogues the right title and renames the files, and making
+  a show's extra one of its episodes.
   """
   import Ecto.Query
-  alias Cinema.{FS, Libraries, Naming, Repo}
-  alias Cinema.Catalog.{MediaFile, Movie, SeasonSource, Show, Store}
+  alias Cinema.{FS, Libraries, Naming, Probe, Repo}
+  alias Cinema.Catalog.{Episode, MediaFile, Movie, SeasonSource, Show, Store}
   alias Cinema.Import.{Kind, Movies, Shows}
   alias Cinema.Progress
 
@@ -192,6 +193,58 @@ defmodule Cinema.Catalog.Manage do
          "#{target.name} has no #{Enum.join(Enum.sort(codes), ", ")}; nothing was changed."}
     end
   end
+
+  # ---- Extra to episode ------------------------------------------------------------
+
+  @doc """
+  Makes a show's extra the file of one of its episodes, which is how a
+  special filed as an extra (it had no episode number, or sat in an extras
+  folder) finds its place: the video moves, with its subtitles, into the
+  episode's season folder under the episode's name, and plays as that
+  episode from then on.
+  """
+  def extra_to_episode(
+        %MediaFile{role: "extra", show_id: show_id} = file,
+        %Episode{show_id: show_id} = episode
+      )
+      when is_integer(show_id) do
+    file = Repo.preload(file, [:library, :subtitles, :show])
+    dir = Libraries.dir(file.library)
+    old_dir = Path.dirname(file.path)
+
+    dest =
+      Shows.destination(
+        %{show: file.show, season: episode.season_number, episodes: [episode]},
+        String.downcase(Path.extname(file.path)),
+        []
+      )
+
+    result =
+      Repo.transaction(fn ->
+        moved =
+          move_file(file.library, file, fn _ -> dest end,
+            role: "episode",
+            season_number: episode.season_number,
+            extra_kind: nil,
+            title: nil,
+            version_label: Probe.resolution_label(%{width: file.width, height: file.height})
+          )
+
+        Repo.insert_all("file_episodes", [%{file_id: moved.id, episode_id: episode.id}])
+        moved
+      end)
+
+    # The extras folder it leaves, if nothing else is in it.
+    FS.remove_empty_dirs(Path.join(dir, old_dir), dir)
+    changed()
+    result
+  end
+
+  def extra_to_episode(%MediaFile{role: "extra"}, %Episode{}),
+    do: {:error, "That episode is of another show."}
+
+  def extra_to_episode(%MediaFile{}, _episode),
+    do: {:error, "Only an extra can become an episode."}
 
   # The " - 2160p" a version's name ends with, if it has one.
   defp file_label(%{version_label: label, path: path}) when is_binary(label) do

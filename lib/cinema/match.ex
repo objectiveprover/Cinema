@@ -190,4 +190,102 @@ defmodule Cinema.Match do
   @doc "Regular seasons' episodes (`{season, episode}`, season ≥ 1) in order."
   def regular_order(episodes),
     do: episodes |> Enum.filter(fn {s, _} -> s >= 1 end) |> Enum.sort()
+
+  # ---- Episodes by name ---------------------------------------------------
+
+  # Words that say what kind of video it is, not which one.
+  @kind_words ~w(movie film telefilm)
+
+  @doc """
+  The episode a video without an episode number is, found by name: the one
+  of `episodes` (each with `:name` and `:air_date`) that `name`, what the
+  file calls the video, calls by its name. Both are read as words, without
+  years, words for the kind of video ("movie") and the show's name
+  (`show_names`) in front, so "Movie - Kojak 1987 (The Price of Justice)"
+  is the special "Kojak: The Price of Justice".
+
+  An episode's name matches when it's all the video's name says, or when
+  the video's name holds it and it has two words or more beyond the show's
+  name (one word, or the show's name alone, would match too much). A whole
+  name beats a held one and a longer name a shorter one; a tie goes to the
+  episode that aired in a year the name gives.
+
+  Returns `{:ok, episode}`, `{:ambiguous, episodes}` or `:none`.
+  """
+  def episode_by_name(name, episodes, show_names) do
+    shows = show_names |> Enum.map(&words/1) |> Enum.reject(&(&1 == "")) |> Enum.uniq()
+    text = words(name)
+    years = for w <- String.split(text), year?(w), do: String.to_integer(w)
+
+    said =
+      [text, drop_show(text, shows, :anywhere)]
+      |> Enum.map(&own_words/1)
+      |> Enum.reject(&(&1 == []))
+      |> Enum.uniq()
+
+    episodes
+    |> Enum.flat_map(&List.wrap(name_match(&1, said, shows)))
+    |> best_by_name(years)
+  end
+
+  defp name_match(episode, said, shows) do
+    full = episode.name |> words() |> own_words()
+    own = episode.name |> words() |> drop_show(shows, :prefix) |> own_words()
+
+    cond do
+      full != [] and (full in said or own in said) -> {episode, {1, length(full)}}
+      length(own) >= 2 and Enum.any?(said, &holds?(&1, own)) -> {episode, {0, length(own)}}
+      true -> nil
+    end
+  end
+
+  defp best_by_name([], _years), do: :none
+
+  defp best_by_name(matches, years) do
+    top = matches |> Enum.map(&elem(&1, 1)) |> Enum.max()
+    tied = for {episode, ^top} <- matches, do: episode
+
+    case {tied, Enum.filter(tied, &(aired_year(&1) in years))} do
+      {[episode], _} -> {:ok, episode}
+      {_, [episode]} -> {:ok, episode}
+      _ -> {:ambiguous, tied}
+    end
+  end
+
+  defp aired_year(%{air_date: %Date{year: year}}), do: year
+  defp aired_year(_), do: nil
+
+  # The show's name, at the start (`:prefix`) or wherever it first is.
+  defp drop_show(text, shows, where) do
+    padded = " " <> text <> " "
+
+    shows
+    |> Enum.find(fn show ->
+      if where == :prefix,
+        do: String.starts_with?(padded, " " <> show <> " "),
+        else: String.contains?(padded, " " <> show <> " ")
+    end)
+    |> case do
+      nil -> text
+      show -> padded |> String.replace(" " <> show <> " ", " ", global: false) |> String.trim()
+    end
+  end
+
+  # The words that name the video, without years, kind words and a
+  # leading article.
+  defp own_words(text) do
+    text
+    |> String.split()
+    |> Enum.reject(&(&1 in @kind_words or year?(&1)))
+    |> case do
+      [article | [_ | _] = rest] when article in ~w(the a an) -> rest
+      list -> list
+    end
+  end
+
+  defp year?(word), do: Regex.match?(~r/^(?:19|20)\d{2}$/, word)
+
+  # Whether `part` is a run of `list`.
+  defp holds?(list, part),
+    do: list |> Enum.chunk_every(length(part), 1, :discard) |> Enum.member?(part)
 end

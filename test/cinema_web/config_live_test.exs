@@ -98,6 +98,7 @@ defmodule CinemaWeb.ConfigLiveTest do
             "status" => "unmatched",
             "reason" => "More than one movie could be “Heat”.",
             "guess" => %{"title" => "Heat"},
+            "embedded_title" => "HEAT_DISC_1",
             "candidates" => [
               %{"tmdb_id" => 949, "title" => "Heat", "year" => 1995, "poster_path" => nil}
             ]
@@ -108,6 +109,7 @@ defmodule CinemaWeb.ConfigLiveTest do
 
     {:ok, view, html} = live(conn, ~p"/config/import")
     assert html =~ "More than one movie could be"
+    assert html =~ "Title in the file: HEAT_DISC_1"
     assert html =~ "Use this"
 
     view |> element("button", "Use this") |> render_click()
@@ -145,7 +147,7 @@ defmodule CinemaWeb.ConfigLiveTest do
 
     {:ok, _view, html} = live(conn, ~p"/config/import")
     assert html =~ "1 video, 1 subtitle"
-    assert html =~ ~r/TV Shows · 1 subtitle ·/
+    assert html =~ ~r{>TV Shows</span>\s*<span[^>]*>1 subtitle</span>}
 
     # Both imports link to the show; neither shows its inbox name.
     dark = Repo.get_by!(Cinema.Catalog.Show, tmdb_id: 70_523)
@@ -322,7 +324,7 @@ defmodule CinemaWeb.ConfigLiveTest do
       assert choice == %{"tmdb_id" => 70_523, "season" => 2}
     end
 
-    test "every season lists all its files, matched ones too",
+    test "a season to settle lists all its files; a matched one is a single row",
          %{conn: conn} do
       video = fn path, season, extra ->
         Map.merge(
@@ -346,18 +348,25 @@ defmodule CinemaWeb.ConfigLiveTest do
         video.("Dark.S02E01.mkv", 2, %{
           "status" => "matched",
           "episode_label" => "S02E01 · Title 2x1"
-        })
+        }),
+        video.("Dark.S02E02.mkv", 2, %{"status" => "matched", "episode_label" => "S02E02"}),
+        video.("Dark.S02.Making.Of.mkv", 2, %{"status" => "matched", "extra" => "featurette"})
       ])
 
       {:ok, view, html} = live(conn, ~p"/config/import")
+      # The season with one to settle lists every file, matched ones too.
       assert html =~ "S01E01 · Title 1x1"
       assert html =~ "Dark (2017)/Dark.S01E01.mkv"
       assert html =~ "Dark (2017)/Dark.S01E09.mkv"
-      # A season that's all matched is listed in full too.
-      assert html =~ "S02E01 · Title 2x1"
-      assert html =~ "Dark (2017)/Dark.S02E01.mkv"
       # Matched rows have no actions; only the one to settle can be edited.
       assert view |> element("button[phx-click=open_edit]") |> has_element?()
+
+      # A season that's all matched is its head alone, its videos counted.
+      refute html =~ "S02E01 · Title 2x1"
+      refute html =~ "Dark (2017)/Dark.S02E01.mkv"
+      assert has_element?(view, ".attention-season__head", "2 episodes, 1 extra")
+      assert has_element?(view, ".attention-season__head .tag", "Matched")
+      assert has_element?(view, "button[phx-click=open_season_edit][phx-value-season='2']")
     end
 
     test "a season's Edit moves episodes to other seasons, saved together", %{conn: conn} do
@@ -504,6 +513,51 @@ defmodule CinemaWeb.ConfigLiveTest do
       assert Cinema.Catalog.SeasonSource.target(show, 3) == {245_703, 1}
     end
 
+    test "a season's Edit matches every file of the season to the show", %{conn: conn} do
+      file = fn path, season, extra ->
+        Map.merge(
+          %{
+            "type" => "video",
+            "path" => "Dark 2017-2020/#{path}",
+            "guess" => %{"title" => "Dark", "year" => 2020, "season" => season, "episodes" => [1]}
+          },
+          extra
+        )
+      end
+
+      ambiguous = %{
+        "status" => "unmatched",
+        "reason" => "TMDB has one show for “Dark (2020)”, but it doesn't quite match.",
+        "candidates" => [%{"tmdb_id" => 70_523, "title" => "Dark", "year" => 2017}]
+      }
+
+      item =
+        held("TV Shows", [
+          file.("S01/Dark_S01E01.mkv", 1, ambiguous),
+          file.("S01/Dark_S01E02.mkv", 1, ambiguous),
+          file.("S02/Dark_S02E01.mkv", 2, %{
+            "status" => "matched",
+            "tmdb_id" => 70_523,
+            "season" => 2,
+            "episode_label" => "S02E01 · Title 2x1"
+          })
+        ])
+
+      {:ok, view, _} = live(conn, ~p"/config/import")
+      view |> element("button[phx-value-season='1']", "Edit") |> render_click()
+
+      view
+      |> element("#season-edit-modal button[phx-value-tmdb_id='70523']", "This show")
+      |> render_click()
+
+      refute has_element?(view, "dialog")
+
+      manual = Import.get!(item.id).manual
+      assert manual["Dark 2017-2020/S01/Dark_S01E01.mkv"] == %{"tmdb_id" => 70_523}
+      assert manual["Dark 2017-2020/S01/Dark_S01E02.mkv"] == %{"tmdb_id" => 70_523}
+      refute Map.has_key?(manual, "Dark 2017-2020/S02/Dark_S02E01.mkv")
+    end
+
     test "an anthology's season is found as an entry of its own, then imported", %{conn: conn} do
       terror = "The Terror (2018) {tmdb-75191}"
 
@@ -528,8 +582,18 @@ defmodule CinemaWeb.ConfigLiveTest do
       html = view |> element("button[phx-click=open_season_edit]", "Edit") |> render_click()
       assert html =~ "Edit Season 3"
       assert has_element?(view, "#season-edit-modal .modal-row", "Find on TMDB")
-      # The show's own entry isn't offered; the one starting with its name is.
-      refute has_element?(view, "#season-edit-modal button[phx-value-tmdb_id='75191']")
+      # The show itself is offered too, marked; so is the entry starting with its name.
+      assert has_element?(
+               view,
+               "#season-edit-modal button[phx-value-tmdb_id='75191']",
+               "This show"
+             )
+
+      refute has_element?(
+               view,
+               "#season-edit-modal button[phx-value-tmdb_id='245703']",
+               "This show"
+             )
 
       view
       |> element("#season-edit-modal button[phx-value-tmdb_id='245703']")

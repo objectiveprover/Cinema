@@ -11,7 +11,7 @@ defmodule CinemaWeb.ShowLive do
 
   alias Cinema.{Catalog, Progress}
   alias Cinema.Catalog.{Manage, ShowKind}
-  import CinemaWeb.MovieLive, only: [cell: 1, extra_label: 1, extra_link: 1]
+  import CinemaWeb.MovieLive, only: [cast: 1, cell: 1, credit: 1, extra_label: 1, extra_link: 1]
 
   @impl true
   def mount(%{"id" => id}, _session, socket) do
@@ -34,7 +34,8 @@ defmodule CinemaWeb.ShowLive do
                episode: nil,
                file: nil,
                extra: nil,
-               playing: nil
+               playing: nil,
+               matching: nil
              )
              |> subscribe()
              |> load()}
@@ -312,6 +313,48 @@ defmodule CinemaWeb.ShowLive do
      |> push_navigate(to: ~p"/library/#{show.library.slug}")}
   end
 
+  # An extra's Edit popup: matching it with an episode that has no video
+  # (often a special that was filed as an extra).
+  def handle_event("edit_extra", %{"id" => id}, socket),
+    do:
+      {:noreply,
+       assign(socket, :matching, Enum.find(socket.assigns.extras, &(to_string(&1.id) == id)))}
+
+  def handle_event("close_extra_edit", _, socket), do: {:noreply, assign(socket, :matching, nil)}
+
+  def handle_event(
+        "match_extra",
+        %{"episode" => id},
+        %{assigns: %{matching: %{} = extra}} = socket
+      ) do
+    episode =
+      socket.assigns.seasons
+      |> missing_episodes()
+      |> Enum.flat_map(&elem(&1, 1))
+      |> Enum.find(&(to_string(&1.id) == id))
+
+    case episode && Manage.extra_to_episode(extra, episode) do
+      {:ok, _file} ->
+        {:noreply,
+         socket
+         |> assign(:matching, nil)
+         |> put_flash(
+           :info,
+           "#{extra.title} is now #{code(episode.season_number, [episode.episode_number])}" <>
+             if(episode.name, do: " · #{episode.name}.", else: ".")
+         )
+         |> refresh()}
+
+      {:error, message} ->
+        {:noreply, put_flash(socket, :error, message)}
+
+      nil ->
+        {:noreply, put_flash(socket, :error, "That episode already has a video.")}
+    end
+  end
+
+  def handle_event("match_extra", _, socket), do: {:noreply, socket}
+
   def handle_event("remove_file", %{"id" => id}, socket) do
     case Catalog.get_file(String.to_integer(id)) do
       %{show_id: show_id} = file when show_id == socket.assigns.show.id ->
@@ -383,20 +426,12 @@ defmodule CinemaWeb.ShowLive do
         showing={@subtitle_showing}
       />
 
-      <dl class="credits">
-        <div :if={@show.crew != []} class="credits__group">
-          <dt>Created by</dt>
-          <dd :for={person <- @show.crew}>{person["name"]}</dd>
-        </div>
-        <div :if={@show.cast != []} class="credits__group credits__group--wide">
-          <dt>Starring</dt>
-          <dd :for={person <- Enum.take(@show.cast, 8)}>{person["name"]}</dd>
-        </div>
-      </dl>
-
       <div class="masthead">
         <h1 class="display"><.link navigate={~p"/shows/#{@show.id}"}>{@show.name}</.link></h1>
-        <p class="masthead__end"><span class="masthead__year">{short_year(@show.year)}</span></p>
+        <p class="masthead__end">
+          <span :if={@show.year} class="masthead__year">{@show.year}</span>
+          <span :if={@show.certification not in [nil, ""]}>{@show.certification}</span>
+        </p>
       </div>
 
       <section :if={@extra} class="now split">
@@ -453,10 +488,11 @@ defmodule CinemaWeb.ShowLive do
               versions={Map.get(@versions, @episode.id, [])}
               current={@file}
             />
+          </div>
+          <div :if={@file} class="actions actions--quiet">
             <button
-              :if={@file}
               type="button"
-              class="button"
+              class="link-button"
               phx-click="remove_file"
               phx-value-id={@file.id}
               data-confirm={
@@ -494,12 +530,23 @@ defmodule CinemaWeb.ShowLive do
           />
           <.cell label="First aired" value={date(@show.first_air_date)} />
           <.cell label="Status" value={@show.status} />
-          <.cell label="Rated" value={@show.certification} />
           <.cell label="Genre" value={Enum.join(@show.genres, ", ")} />
           <.cell label="Seasons" value={@seasons |> Enum.count(&(&1.season.season_number > 0))} />
           <.cell label="Episodes" value={episode_count(@seasons)} />
           <.cell label="Video" value={@file && video(@file.probe)} />
           <.cell label="Audio" value={@file && audio(@file.probe)} />
+        </dl>
+      </section>
+
+      <section
+        :if={@show.crew != [] or @show.cast != []}
+        class="section"
+        aria-labelledby="credits"
+      >
+        <h2 id="credits" class="section__head">Credits</h2>
+        <dl class="credits">
+          <.credit label="Created by" people={@show.crew} />
+          <.cast :if={@show.cast != []} people={Enum.take(@show.cast, 12)} />
         </dl>
       </section>
 
@@ -585,7 +632,7 @@ defmodule CinemaWeb.ShowLive do
             />
           </.link>
           <div :if={!file} class="episode episode--missing">
-            <.episode_row episode={episode} progress={nil} current={false} />
+            <.episode_row episode={episode} progress={nil} current={false} missing />
           </div>
         <% end %>
       </section>
@@ -607,6 +654,14 @@ defmodule CinemaWeb.ShowLive do
               <button
                 type="button"
                 class="link-button small"
+                phx-click="edit_extra"
+                phx-value-id={extra.id}
+              >
+                Edit
+              </button>
+              <button
+                type="button"
+                class="link-button small"
                 phx-click="remove_file"
                 phx-value-id={extra.id}
                 data-confirm={"Move #{extra.title} to the trash?"}
@@ -617,13 +672,58 @@ defmodule CinemaWeb.ShowLive do
           </li>
         </ul>
       </section>
+
+      <.modal :if={@matching} id="extra-edit" title="Edit" on_close="close_extra_edit">
+        <:subtitle>{extra_label(@matching.extra_kind)} · {@matching.title}</:subtitle>
+        <form id="extra-match-form" class="modal__body" phx-submit="match_extra">
+          <p class="label">Match with a missing episode</p>
+          <p class="field__hint">
+            The video becomes that episode: it moves to the episode's season, named after it,
+            with its subtitles.
+          </p>
+          <p :if={missing_episodes(@seasons) == []} class="muted">
+            Every episode of {@show.name} already has a video.
+          </p>
+          <div :for={{season, episodes} <- missing_episodes(@seasons)} class="choices">
+            <h3 class="choices__head">
+              {season_title(@show.kind, season.season_number, season.name)}
+            </h3>
+            <label :for={episode <- episodes} class="choice choice--missing">
+              <input type="radio" name="episode" value={episode.id} required />
+              <span class="choice__name">
+                <span class="num">{code(episode.season_number, [episode.episode_number])}</span>
+                {episode.name}
+              </span>
+              <span class="small muted">{date(episode.air_date)}</span>
+            </label>
+          </div>
+          <div class="modal__actions">
+            <button :if={missing_episodes(@seasons) != []} class="button button--primary">
+              Match
+            </button>
+            <button type="button" class="link-button" phx-click="close_extra_edit">Cancel</button>
+          </div>
+        </form>
+      </.modal>
     </Layouts.app>
     """
+  end
+
+  # Episodes without a video, by season: Specials first (where a video filed
+  # as an extra usually belongs), then the seasons in order.
+  defp missing_episodes(seasons) do
+    seasons
+    |> Enum.map(fn %{season: season, episodes: episodes} ->
+      {season, for({episode, nil} <- episodes, do: episode)}
+    end)
+    |> Enum.reject(fn {_season, episodes} -> episodes == [] end)
+    |> Enum.sort_by(fn {season, _} -> season.season_number != 0 end)
   end
 
   attr :episode, :map, required: true
   attr :progress, :any
   attr :current, :boolean
+  attr :missing, :boolean, default: false, doc: "no file of it is in the library"
 
   defp episode_row(assigns) do
     ~H"""
@@ -639,7 +739,8 @@ defmodule CinemaWeb.ShowLive do
     <div>
       <h3 class="episode__title">{@episode.name}</h3>
       <div class="episode__tags">
-        <span :if={@current} class="tag">Selected</span>
+        <span :if={@current} class="tag tag--here">Selected</span>
+        <span :if={@missing} class="tag">Not in library</span>
         <span :if={@episode.runtime} class="tag tag--muted">{runtime(@episode.runtime)}</span>
         <span :if={match?(%{finished: true}, @progress)} class="tag tag--muted">Watched</span>
       </div>

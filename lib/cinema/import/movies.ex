@@ -3,11 +3,32 @@ defmodule Cinema.Import.Movies do
   @behaviour Cinema.Import.Kind
 
   import Ecto.Query
-  alias Cinema.{Match, Naming, Repo, TMDB}
+  alias Cinema.{Match, Naming, Parse, Repo, TMDB}
   alias Cinema.Catalog.{MediaFile, Movie, Store}
 
   @impl true
-  def match(%{guess: guess}, manual) do
+  def match(%{guess: guess} = video, manual) do
+    case match_guess(guess, manual) do
+      {:unmatched, _} = unmatched -> by_embedded_title(video, guess) || unmatched
+      matched -> matched
+    end
+  end
+
+  # A file name that finds nothing (a disc rip's `title_t00.mkv`) may hold a
+  # title inside that does; it's used only when it finds the movie.
+  defp by_embedded_title(video, guess) do
+    with text when is_binary(text) <- Cinema.Import.Run.embedded_title(video),
+         %{title: title, year: year} when is_binary(title) <- Parse.guess_text(text),
+         false <- guess.title && Match.normalize(guess.title) == Match.normalize(title),
+         {:ok, _} = found <- search(title, year || guess.year) do
+      found
+    else
+      {:error, _} = error -> error
+      _ -> nil
+    end
+  end
+
+  defp match_guess(guess, manual) do
     cond do
       id = manual["tmdb_id"] ->
         {:ok, %{tmdb_id: id}}
@@ -24,7 +45,7 @@ defmodule Cinema.Import.Movies do
   end
 
   defp search(title, year) do
-    with {:ok, results} <- results(title, year) do
+    with {:ok, results} <- Cinema.Import.tmdb_search("movies", title, year) do
       ranked = results |> Enum.map(&Match.candidate/1) |> Match.rank(title, year)
 
       case Match.assess(ranked, year) do
@@ -35,6 +56,14 @@ defmodule Cinema.Import.Movies do
           {:unmatched,
            %{reason: "Nothing on TMDB is called “#{label(title, year)}”.", candidates: []}}
 
+        {:ambiguous, [only]} ->
+          {:unmatched,
+           %{
+             reason:
+               "TMDB has one movie for “#{label(title, year)}”, but it doesn't quite match.",
+             candidates: [only]
+           }}
+
         {:ambiguous, ranked} ->
           {:unmatched,
            %{
@@ -42,15 +71,6 @@ defmodule Cinema.Import.Movies do
              candidates: Enum.take(ranked, 6)
            }}
       end
-    end
-  end
-
-  # A wrong year in the name shouldn't hide the right movie.
-  defp results(title, year) do
-    case TMDB.search_movie(title, year) do
-      {:ok, %{"results" => []}} when year != nil -> results(title, nil)
-      {:ok, %{"results" => results}} -> {:ok, results}
-      error -> Cinema.Import.Run.tmdb_error(error)
     end
   end
 

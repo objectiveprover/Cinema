@@ -107,6 +107,15 @@ defmodule Cinema.Catalog.Store do
     )
   end
 
+  @doc "A season's episodes, in order."
+  def season_episodes(%Show{id: show_id}, season) do
+    Repo.all(
+      from e in Episode,
+        where: e.show_id == ^show_id and e.season_number == ^season,
+        order_by: e.episode_number
+    )
+  end
+
   @doc "Marks a show as having new episodes now (it moves up on Home)."
   def touch_show(%Show{id: id}),
     do: Repo.update_all(from(s in Show, where: s.id == ^id), set: [last_added_at: now()])
